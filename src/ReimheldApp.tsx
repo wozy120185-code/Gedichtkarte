@@ -44,7 +44,7 @@ import {
 import { recognizePhoto, abortOcr, OcrError } from './ocr.js';
 import { SYMBOL_CATEGORIES, makeId, normalizeText, sameLineText, parsePoemText } from './poemText.js';
 import { createSpeechCheck, speechRecognitionAvailable } from './speech.js';
-import { enhanceRecording } from './audioEnhance.js';
+import { enhanceRecording, encodeWav } from './audioEnhance.js';
 
 // ============================================================================
 // KONSTANTEN
@@ -389,6 +389,51 @@ function getVoiceStatus() {
 const player = (() => {
   let session = 0;
   let audioEl = null;
+
+  // iPad/Safari spielt Ton nur ab, wenn ein Fingertipp ihn auslöst. Die Übungen starten Zeilen
+  // aber automatisch (z. B. nach „Hör gut zu!“). Darum gibt es EIN gemeinsames Audio-Element:
+  // Es wird beim ersten Tipp irgendwo in der App einmal stumm abgespielt („freigeschaltet“).
+  // Danach darf Safari darauf auch ohne Tipp abspielen.
+  let silentUrl = null; // 50 ms Stille als WAV, zur Laufzeit erzeugt
+  const getSilentUrl = () => {
+    if (!silentUrl) silentUrl = URL.createObjectURL(new Blob([encodeWav(new Float32Array(400), 8000)], { type: 'audio/wav' }));
+    return silentUrl;
+  };
+  let sharedAudio = null;
+  let unlocked = false;
+  const getAudio = () => {
+    if (!sharedAudio && typeof Audio !== 'undefined') {
+      sharedAudio = new Audio();
+      sharedAudio.preload = 'auto';
+      sharedAudio.setAttribute('playsinline', '');
+    }
+    return sharedAudio;
+  };
+  const unlock = () => {
+    if (unlocked) return;
+    const a = getAudio();
+    if (!a) return;
+    unlocked = true;
+    try {
+      const silent = getSilentUrl();
+      a.src = silent;
+      const p = a.play();
+      if (p && typeof p.then === 'function') {
+        p.then(() => {
+          if (a.src === silent) a.pause();
+        }).catch(() => {
+          unlocked = false; // nächster Tipp versucht es erneut
+        });
+      }
+    } catch {
+      unlocked = false;
+    }
+  };
+  if (typeof window !== 'undefined') {
+    ['pointerdown', 'touchend', 'click', 'keydown'].forEach((ev) =>
+      window.addEventListener(ev, unlock, { capture: true, passive: true })
+    );
+  }
   let revokeFn = null;
   let endCallback = null;
   let timer = null;
@@ -471,8 +516,10 @@ const player = (() => {
       fail();
       return;
     }
-    const a = new Audio();
-    a.preload = 'auto';
+    // Gemeinsames, beim ersten Tipp freigeschaltetes Element (siehe oben)
+    const a = getAudio() || new Audio();
+    a.onended = null;
+    a.onerror = null;
     a.src = src.url;
     audioEl = a;
     revokeFn = src.revoke;
