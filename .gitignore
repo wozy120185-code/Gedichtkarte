@@ -4,3 +4,9 @@ dist/
 .env
 .env.*
 *.log
+
+# Wird vor dev/build aus node_modules kopiert (scripts/copy-tesseract.mjs)
+public/tesseract/worker.min.js
+public/tesseract/tesseract-core-*.wasm.js
+public/tesseract/LICENSE-tesseract.md
+public/tesseract/LICENSE-tesseract-core.txt

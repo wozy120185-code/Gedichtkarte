@@ -53,6 +53,14 @@ test('kleine Erkennungsfehler in langen Wörtern zählen als Treffer', () => {
   assert.equal(isSpeechPass('der kleine Igel trippel trab', 'der kleine Igel trippelt trab.'), true);
 });
 
+test('Reimwörter mit anderem Anfangsbuchstaben gelten nicht als gleich', () => {
+  assert.equal(wordsMatch('sonne', 'tonne'), false);
+  assert.equal(wordsMatch('bäume', 'träume'), false);
+  assert.equal(isSpeechPass('und schläft bis hell die Tonne bricht', 'und schläft, bis hell die Sonne bricht.'), true);
+  // Bestehen nur, weil 6 von 7 Wörtern stimmen – das Reimwort selbst zählt nicht mehr als Treffer
+  assert.ok(speechMatchScore('und schläft bis hell die Tonne bricht', 'und schläft, bis hell die Sonne bricht.') < 1);
+});
+
 test('kurze Wörter müssen genau stimmen', () => {
   assert.equal(wordsMatch('wind', 'kind'), false);
   assert.equal(wordsMatch('weht', 'geht'), false);

@@ -114,10 +114,13 @@ function editDistance(a, b) {
 // Zwei Wörter gelten als gleich, wenn sie identisch sind oder sich bei längeren Wörtern
 // (ab 5 Buchstaben) höchstens in einem Buchstaben unterscheiden, ab 8 Buchstaben in zwei.
 // Kurze Wörter müssen genau stimmen, sonst wäre „Wind“ gleich „Kind“.
+// Der Anfangsbuchstabe muss stimmen: Reimwörter unterscheiden sich meist genau dort
+// („Sonne“/„Tonne“, „Bäume“/„Träume“) und sollen nicht als gleich gelten.
 export function wordsMatch(a, b) {
   if (a === b) return true;
   const len = Math.max(a.length, b.length);
   if (Math.min(a.length, b.length) < 5) return false;
+  if (a[0] !== b[0]) return false;
   return editDistance(a, b) <= (len >= 8 ? 2 : 1);
 }
 

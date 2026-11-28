@@ -16,37 +16,37 @@ export class OcrError extends Error {
 }
 
 let workerPromise = null;
-let activeWorker = null;
+// Jeder Erkennungslauf bekommt eine Nummer. abortOcr() erhöht sie; ein laufender Lauf merkt das
+// nach jedem Zwischenschritt und bricht ab – auch während der Worker noch lädt.
+let currentRun = 0;
 
-async function getWorker(onProgress) {
+const abortedError = () => new OcrError('aborted', 'Die Erkennung wurde abgebrochen.');
+
+function getWorker(onProgress) {
   if (!workerPromise) {
-    workerPromise = createWorker('deu', 1, {
+    const pending = createWorker('deu', 1, {
       workerPath: `${TESS_BASE}worker.min.js`,
       corePath: TESS_BASE,
       langPath: `${TESS_BASE}lang`,
       gzip: false,
       logger: (m) => onProgress && onProgress(m)
-    }).catch((err) => {
-      workerPromise = null;
-      throw err;
+    });
+    workerPromise = pending;
+    pending.catch(() => {
+      if (workerPromise === pending) workerPromise = null;
     });
   }
-  const worker = await workerPromise;
-  activeWorker = worker;
-  return worker;
+  return workerPromise;
 }
 
-// Bricht eine laufende Erkennung ab. Der Worker wird beendet und beim nächsten Mal neu gestartet.
-export async function abortOcr() {
-  const worker = activeWorker;
-  activeWorker = null;
+// Bricht eine laufende Erkennung ab. Der Worker wird beendet (auch wenn er noch lädt)
+// und beim nächsten Mal neu gestartet.
+export function abortOcr() {
+  currentRun += 1;
+  const pending = workerPromise;
   workerPromise = null;
-  if (worker) {
-    try {
-      await worker.terminate();
-    } catch {
-      // Ignorieren
-    }
+  if (pending) {
+    pending.then((worker) => worker.terminate()).catch(() => {});
   }
 }
 
@@ -54,9 +54,14 @@ export async function abortOcr() {
 async function prepareImage(file) {
   let bitmap;
   try {
-    bitmap = await createImageBitmap(file);
+    // Hochformat-Fotos: Drehung aus den Bilddaten übernehmen (EXIF), sonst liest Tesseract quer
+    bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' });
   } catch {
-    throw new OcrError('failed', 'Das Foto konnte nicht geöffnet werden.');
+    try {
+      bitmap = await createImageBitmap(file);
+    } catch {
+      throw new OcrError('failed', 'Das Foto konnte nicht geöffnet werden.');
+    }
   }
   const scale = Math.min(1, MAX_SIDE / Math.max(bitmap.width, bitmap.height));
   const canvas = document.createElement('canvas');
@@ -81,7 +86,13 @@ async function prepareImage(file) {
 // Erkennt den Text eines Fotos. onProgress bekommt { status, progress } (progress 0..1).
 // Rückgabe: { text, lowConfidence }. Wirft OcrError bei Fehlern.
 export async function recognizePhoto(file, onProgress) {
+  const run = ++currentRun;
+  const checkAborted = () => {
+    if (run !== currentRun) throw abortedError();
+  };
+
   const { canvas, meanLuma } = await prepareImage(file);
+  checkAborted();
   if (isTooDark(meanLuma)) {
     throw new OcrError('dark', 'Das Bild ist zu dunkel. Bitte bei gutem Licht noch einmal fotografieren.');
   }
@@ -90,18 +101,22 @@ export async function recognizePhoto(file, onProgress) {
   try {
     worker = await getWorker(onProgress);
   } catch {
+    checkAborted();
     throw new OcrError('failed', 'Die Texterkennung konnte nicht gestartet werden.');
   }
+  checkAborted();
 
   let result;
   try {
     result = await worker.recognize(canvas);
   } catch {
-    if (!activeWorker) throw new OcrError('aborted', 'Die Erkennung wurde abgebrochen.');
+    checkAborted();
     throw new OcrError('failed', 'Die Erkennung ist fehlgeschlagen. Bitte noch einmal versuchen.');
+  } finally {
+    canvas.width = 0;
+    canvas.height = 0;
   }
-  canvas.width = 0;
-  canvas.height = 0;
+  checkAborted();
 
   const text = (result?.data?.text || '').trim();
   if (!text) {

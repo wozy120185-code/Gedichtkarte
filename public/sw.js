@@ -48,7 +48,10 @@ self.addEventListener('fetch', (event) => {
       if (request.mode === 'navigate') {
         try {
           const fresh = await fetch(request);
-          if (fresh.ok) cache.put(inScope('index.html'), fresh.clone()).catch(() => {});
+          // Nur eine echte HTML-Seite als Startseite merken. Ruft jemand direkt eine andere Datei auf
+          // (z. B. das Manifest), darf deren Inhalt die gespeicherte Startseite nicht ersetzen.
+          const isHtml = (fresh.headers.get('content-type') || '').includes('text/html');
+          if (fresh.ok && isHtml) cache.put(inScope('index.html'), fresh.clone()).catch(() => {});
           return fresh;
         } catch (err) {
           const fallback = await cache.match(inScope('index.html'));

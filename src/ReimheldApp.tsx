@@ -42,31 +42,12 @@ import {
   PIN_LENGTH
 } from './logic.js';
 import { recognizePhoto, abortOcr, OcrError } from './ocr.js';
+import { SYMBOL_CATEGORIES, makeId, normalizeText, sameLineText, parsePoemText } from './poemText.js';
 import { createSpeechCheck, speechRecognitionAvailable } from './speech.js';
 
 // ============================================================================
 // KONSTANTEN
 // ============================================================================
-const SYMBOL_CATEGORIES = [
-  {
-    name: 'Natur & Wetter',
-    symbols: ['🌳', '🍂', '🍁', '☀️', '🌧️', '❄️', '🌈', '🌸', '🌻', '🌙', '⭐', '💨', '🌊', '🍄', '🍎']
-  },
-  {
-    name: 'Tiere',
-    symbols: ['🦔', '🐿️', '🐦', '🦉', '🦊', '🐻', '🐰', '🦋', '🐝', '🐞', '🐸', '🐶', '🐱', '🐴', '🦆']
-  },
-  {
-    name: 'Alltag & Dinge',
-    symbols: ['🏠', '🪜', '🎨', '🖌️', '🎒', '📚', '🕯️', '🎈', '🎁', '👑', '🚂', '🚲', '🧣', '🧤', '🥾']
-  },
-  {
-    name: 'Menschen & Gefühle',
-    symbols: ['🧒', '👧', '😊', '😴', '🥳', '❤️', '👏', '👀', '👂', '🎶', '✨', '💡', '🤝', '🏃', '🧚']
-  }
-];
-const DEFAULT_SYMBOLS = SYMBOL_CATEGORIES[0].symbols;
-
 const SAMPLE_POEM = {
   title: 'Der kleine Igel im Herbst',
   rawText: `Der Wind weht buntes Laub herab,\nder kleine Igel trippelt trab.\n\nEr sucht sich Blätter weich und dicht,\nund schläft, bis hell die Sonne bricht.`,
@@ -109,9 +90,6 @@ const MODE_INSTRUCTIONS = {
 // ============================================================================
 // ALLGEMEINE HILFSFUNKTIONEN
 // ============================================================================
-const makeId = (prefix) =>
-  `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
-
 function toLocalISODate(date) {
   const y = date.getFullYear();
   const m = String(date.getMonth() + 1).padStart(2, '0');
@@ -163,36 +141,6 @@ function shuffleDifferent(arr) {
     result = shuffle(arr);
   }
   return result;
-}
-
-const normalizeText = (t) =>
-  (t || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
-
-function bigrams(s) {
-  const t = ` ${s} `;
-  const map = new Map();
-  for (let i = 0; i < t.length - 1; i++) {
-    const b = t.slice(i, i + 2);
-    map.set(b, (map.get(b) || 0) + 1);
-  }
-  return map;
-}
-
-function similarity(a, b) {
-  if (!a || !b) return 0;
-  if (a === b) return 1;
-  const A = bigrams(a);
-  const B = bigrams(b);
-  let inter = 0;
-  let total = 0;
-  A.forEach((count, key) => {
-    total += count;
-    inter += Math.min(count, B.get(key) || 0);
-  });
-  B.forEach((count) => {
-    total += count;
-  });
-  return (2 * inter) / total;
 }
 
 const WORD_RE = /^([^\p{L}\p{N}]*)(.*?)([^\p{L}\p{N}]*)$/u;
@@ -262,81 +210,6 @@ function saveJSON(key, value) {
   } catch {
     return false;
   }
-}
-
-// ============================================================================
-// GEDICHTTEXT IN STROPHEN/ZEILEN GLIEDERN (MIT STABILER ZUORDNUNG)
-// ============================================================================
-function parsePoemText(rawText, existingLines = [], defaultSymbols = []) {
-  const stanzaTexts = rawText
-    .trim()
-    .split(/\n\s*\n/)
-    .map((block) => block.split('\n').map((l) => l.trim()).filter(Boolean))
-    .filter((lines) => lines.length > 0);
-
-  const flat = stanzaTexts.flat();
-  const used = new Set();
-  const matchIdx = flat.map(() => -1);
-  const keysOf = (l) => [normalizeText(l.text), normalizeText(l.anchorText || l.text)];
-
-  // 1. Exakter Text-Treffer (aktueller Text oder Text zum Zeitpunkt der Aufnahme)
-  flat.forEach((text, i) => {
-    const n = normalizeText(text);
-    const found = existingLines.findIndex((l, j) => !used.has(j) && keysOf(l).includes(n));
-    if (found !== -1) {
-      matchIdx[i] = found;
-      used.add(found);
-    }
-  });
-
-  // 2. Ähnlicher Text (Tippfehler korrigiert)
-  flat.forEach((text, i) => {
-    if (matchIdx[i] !== -1) return;
-    const n = normalizeText(text);
-    let best = -1;
-    let bestScore = 0.55;
-    existingLines.forEach((l, j) => {
-      if (used.has(j)) return;
-      const [a, b] = keysOf(l);
-      const score = Math.max(similarity(n, a), similarity(n, b));
-      if (score > bestScore) {
-        best = j;
-        bestScore = score;
-      }
-    });
-    if (best !== -1) {
-      matchIdx[i] = best;
-      used.add(best);
-    }
-  });
-
-  // 3. Gleiche Zeilenanzahl = reine Bearbeitung -> Position beibehalten
-  if (flat.length === existingLines.length) {
-    flat.forEach((_, i) => {
-      if (matchIdx[i] === -1 && !used.has(i)) {
-        matchIdx[i] = i;
-        used.add(i);
-      }
-    });
-  }
-
-  let g = 0;
-  return stanzaTexts.map((lines, sIdx) => ({
-    id: `stanza-${sIdx}`,
-    position: sIdx,
-    lines: lines.map((text) => {
-      const i = g++;
-      const prev = matchIdx[i] !== -1 ? existingLines[matchIdx[i]] : null;
-      return {
-        id: prev?.id || makeId('line'),
-        text,
-        // Für Zeilen mit Aufnahme merken wir uns den eingesprochenen Text
-        anchorText: prev?.audioKey ? prev.anchorText || prev.text : text,
-        symbol: prev?.symbol || defaultSymbols[i] || DEFAULT_SYMBOLS[i % DEFAULT_SYMBOLS.length],
-        audioKey: prev?.audioKey || null
-      };
-    })
-  }));
 }
 
 // ============================================================================
@@ -674,32 +547,13 @@ const player = (() => {
   return {
     stop,
     playText: (text, cbs) => start([{ text }], cbs),
-    playLine: (line, cbs) => start([{ key: line.audioKey, text: line.text }], cbs),
+    // Eine einzelne Zeile: nur ihre eigene Aufnahme, sonst die Systemstimme mit genau diesem Text.
+    // Nie die Aufnahme einer anderen Zeile und nie die Gesamtaufnahme (die enthält das ganze Gedicht).
+    playLine: (line, cbs) => start([{ key: line?.audioKey, text: line?.text || '' }], cbs),
     // Gesamtaufnahme bevorzugt; sonst Zeile für Zeile (Zeilen-Aufnahme oder Systemstimme)
     playPoem: (poem, cbs) => {
       const lines = poemLineItems(poem);
       start(poem.fullAudioKey ? [{ key: poem.fullAudioKey, fallback: lines }] : lines, cbs, 350);
-    },
-    // Für Spielmodi: zuerst Zeilenaufnahme, sonst Gesamtaufnahme des Gedichts,
-    // und synthetische Stimme nur wenn für das Gedicht gar keine Aufnahme vorhanden ist.
-    playForPoemMode: (poem, line, cbs) => {
-      if (line?.audioKey) {
-        start([{ key: line.audioKey, text: line.text }], cbs);
-        return;
-      }
-      if (poem?.fullAudioKey) {
-        start(
-          [{ key: poem.fullAudioKey, fallback: [{ key: poem.fullAudioKey, text: line?.text || poem.title }] }],
-          cbs
-        );
-        return;
-      }
-      const anyLineKey = (poem?.stanzas || []).flatMap((s) => s.lines).find((l) => Boolean(l.audioKey))?.audioKey;
-      if (anyLineKey) {
-        start([{ key: anyLineKey, text: line?.text || poem.title }], cbs);
-        return;
-      }
-      start([{ text: line?.text || poem?.title || '' }], cbs);
     }
   };
 })();
@@ -748,8 +602,10 @@ function pickMimeType() {
 
 function useRecorder() {
   const [target, setTarget] = useState(null); // 'full' | Zeilen-ID | null
+  const [startingTarget, setStartingTarget] = useState(null); // während der Anlaufzeit gesetzt
   const [seconds, setSeconds] = useState(0);
   const ref = useRef(null);
+  const startingRef = useRef(false);
   const aliveRef = useRef(true);
   useEffect(() => {
     aliveRef.current = true;
@@ -758,7 +614,21 @@ function useRecorder() {
     };
   }, []);
 
+  // Startet die Aufnahme. Während Freigabe und Anlaufzeit gilt sie als „startend“; ein zweiter
+  // Start in dieser Zeit wird abgewiesen (die Oberfläche sperrt die Knöpfe ohnehin).
   const start = useCallback(async (newTarget) => {
+    if (ref.current || startingRef.current) return 'Es läuft bereits eine Aufnahme.';
+    startingRef.current = true;
+    setStartingTarget(newTarget);
+    try {
+      return await startInner(newTarget);
+    } finally {
+      startingRef.current = false;
+      if (aliveRef.current) setStartingTarget(null);
+    }
+  }, []);
+
+  async function startInner(newTarget) {
     if (ref.current) return 'Es läuft bereits eine Aufnahme.';
     if (!navigator.mediaDevices?.getUserMedia || typeof window.MediaRecorder === 'undefined') {
       return 'Aufnehmen wird hier nicht unterstützt (Browser oder fehlende HTTPS-Verbindung). Die Systemstimme liest stattdessen vor.';
@@ -817,7 +687,7 @@ function useRecorder() {
       200
     );
     return null;
-  }, []);
+  }
 
   const stop = useCallback(
     () =>
@@ -876,7 +746,15 @@ function useRecorder() {
     []
   );
 
-  return { target, seconds, isRecording: target !== null, start, stop };
+  return {
+    target,
+    seconds,
+    isRecording: target !== null,
+    isStarting: startingTarget !== null,
+    startingTarget,
+    start,
+    stop
+  };
 }
 
 // ============================================================================
@@ -1512,12 +1390,14 @@ function PlayModeContainer({ poem, modeId, onBack, onComplete, speechOn }) {
   const mode = LEARNING_MODES.find((m) => m.id === modeId);
   const allLines = useMemo(() => poem.stanzas.flatMap((s) => s.lines), [poem.stanzas]);
 
-  const onPlayLine = useCallback(
-    (line, cbs) => {
-      player.playForPoemMode(poem, line, cbs);
-    },
-    [poem]
-  );
+  // Bewusst ohne Abhängigkeit vom Gedicht-Objekt: Das wird nach jedem Abschluss neu erzeugt
+  // (Sterne gespeichert). Eine neue Funktion würde sonst die laufende Übung neu starten.
+  const onPlayLine = useCallback((line, cbs) => {
+    player.playLine(line, cbs);
+  }, []);
+
+  // Während das Kind aufnimmt, ist „Anweisung vorlesen“ gesperrt (sonst würde sie mit aufgenommen)
+  const [childRecording, setChildRecording] = useState(false);
 
   // Verhindert doppelte Belohnung durch Doppeltipp
   const completedRef = useRef(false);
@@ -1551,8 +1431,9 @@ function PlayModeContainer({ poem, modeId, onBack, onComplete, speechOn }) {
           <button
             type="button"
             onClick={() => player.playText(MODE_INSTRUCTIONS[modeId])}
+            disabled={childRecording}
             aria-label="Anweisung vorlesen"
-            className="w-14 h-14 rounded-full bg-sky/25 hover:bg-sky/40 flex items-center justify-center shrink-0 active:scale-95"
+            className="w-14 h-14 rounded-full bg-sky/25 hover:bg-sky/40 flex items-center justify-center shrink-0 active:scale-95 disabled:opacity-40"
           >
             <Volume2 className="w-7 h-7 text-ink" />
           </button>
@@ -1568,7 +1449,13 @@ function PlayModeContainer({ poem, modeId, onBack, onComplete, speechOn }) {
       ) : (
         <>
           {modeId === 'listen_repeat' && (
-            <ModeListenAndRepeat lines={allLines} onPlayLine={onPlayLine} onComplete={complete} speechOn={speechOn} />
+            <ModeListenAndRepeat
+              lines={allLines}
+              onPlayLine={onPlayLine}
+              onComplete={complete}
+              speechOn={speechOn}
+              onRecordingChange={setChildRecording}
+            />
           )}
           {modeId === 'picture_puzzle' && <ModePicturePuzzle stanzas={poem.stanzas} onPlayLine={onPlayLine} onComplete={complete} />}
           {modeId === 'recite_help' && <ModeReciteWithHelp lines={allLines} onPlayLine={onPlayLine} onComplete={complete} />}
@@ -1582,7 +1469,7 @@ function PlayModeContainer({ poem, modeId, onBack, onComplete, speechOn }) {
 }
 
 // --- MODUS 1: HÖREN & NACHSPRECHEN ---
-function ModeListenAndRepeat({ lines, onPlayLine, onComplete, speechOn }) {
+function ModeListenAndRepeat({ lines, onPlayLine, onComplete, speechOn, onRecordingChange }) {
   const [currentIndex, setCurrentIndex] = useState(0);
   const [phase, setPhase] = useState('listening');
   const [isPlaying, setIsPlaying] = useState(false);
@@ -1777,9 +1664,13 @@ function ModeListenAndRepeat({ lines, onPlayLine, onComplete, speechOn }) {
     });
   };
 
+  // Nur beim Start und bei einem Zeilenwechsel automatisch vorspielen – nicht, wenn sich
+  // eine Funktion neu bildet (sonst startet die Übung z. B. hinter dem Belohnungs-Fenster neu).
+  const playCurrentLineRef = useRef(playCurrentLine);
+  playCurrentLineRef.current = playCurrentLine;
   useEffect(() => {
-    playCurrentLine();
-  }, [playCurrentLine]);
+    playCurrentLineRef.current();
+  }, [currentIndex]);
 
   // Laufende Aufnahme verwerfen und die Aufnahme dieser Zeile löschen
   const discardChild = async () => {
@@ -1791,6 +1682,17 @@ function ModeListenAndRepeat({ lines, onPlayLine, onComplete, speechOn }) {
     dropChildRecording();
     setMicMessage(null);
   };
+
+  // „Nochmal hören“ und Tipp auf das große Bild: laufende Aufnahme verwerfen, dann neu vorspielen
+  const replayFromStart = async () => {
+    await discardChild();
+    playCurrentLine();
+  };
+
+  // Der Rahmen (Kopfzeile) soll während einer Aufnahme nichts vorlesen, sonst wird es mit aufgenommen
+  useEffect(() => {
+    if (onRecordingChange) onRecordingChange(recorder.isRecording || check === 'recording');
+  }, [recorder.isRecording, check, onRecordingChange]);
 
   // „Fertig“, „Weiter“ und „Ich habe es gesagt“ funktionieren auch ohne Aufnahme
   const handleNext = async () => {
@@ -1819,7 +1721,7 @@ function ModeListenAndRepeat({ lines, onPlayLine, onComplete, speechOn }) {
 
       <div className="py-2">
         <button
-          onClick={playCurrentLine}
+          onClick={replayFromStart}
           aria-label="Nochmal anhören"
           className={`w-40 h-40 sm:w-52 sm:h-52 mx-auto rounded-full flex items-center justify-center text-8xl sm:text-9xl shadow-lg transition-all ${
             isPlaying ? 'bg-sun scale-105 kid-wiggle' : 'bg-cream border-8 border-sun hover:scale-105'
@@ -1916,10 +1818,7 @@ function ModeListenAndRepeat({ lines, onPlayLine, onComplete, speechOn }) {
 
       <div className="flex flex-col sm:flex-row items-center justify-center gap-4 pt-2">
         <button
-          onClick={async () => {
-            await discardChild();
-            playCurrentLine();
-          }}
+          onClick={replayFromStart}
           aria-label="Nochmal hören"
           className="w-full sm:w-auto flex items-center justify-center gap-3 bg-cream hover:bg-sun/30 text-ink font-extrabold text-xl px-7 py-5 rounded-full border-2 border-ink/10 active:scale-95 transition-all"
         >
@@ -1972,7 +1871,7 @@ function ModePicturePuzzle({ stanzas, onPlayLine, onComplete }) {
 
 function PuzzleStanza({ stanza, stanzaIndex, stanzaCount, onPlayLine, onMistake, onSolved }) {
   const targetLines = stanza.lines;
-  const [shuffled] = useState(() => shuffleDifferent(targetLines));
+  const [shuffled, setShuffled] = useState(() => shuffleDifferent(targetLines));
   const [solvedIds, setSolvedIds] = useState([]);
   const [hintId, setHintId] = useState(null);
   const later = useSafeTimeout();
@@ -1988,15 +1887,33 @@ function PuzzleStanza({ stanza, stanzaIndex, stanzaCount, onPlayLine, onMistake,
     return undefined;
   }, []);
 
-  const place = (line) => {
-    if (done || solvedIds.includes(line.id)) return;
+  const place = (tapped) => {
+    if (done || solvedIds.includes(tapped.id)) return;
     const expected = targetLines[solvedIds.length];
+    // Gleiche Bilder sind für das Kind nicht zu unterscheiden: beide gelten als richtig.
+    // Dann wird die erwartete Zeile gelegt und die Kacheln werden getauscht.
+    let line = tapped;
+    if (tapped.id !== expected.id && tapped.symbol === expected.symbol) {
+      line = expected;
+      setShuffled((prev) => prev.map((l) => (l.id === tapped.id ? expected : l.id === expected.id ? tapped : l)));
+    }
     if (line.id === expected.id) {
       const next = [...solvedIds, line.id];
       setSolvedIds(next);
       setHintId(null);
-      onPlayLine(line);
-      if (next.length === targetLines.length) later(onSolved, 1600);
+      if (next.length === targetLines.length) {
+        // Die letzte Zeile ausklingen lassen, bevor die nächste Strophe ihre Anweisung vorliest
+        let finished = false;
+        const finishStanza = () => {
+          if (finished) return;
+          finished = true;
+          onSolved();
+        };
+        onPlayLine(line, { onEnd: () => later(finishStanza, 400) });
+        later(finishStanza, 15000); // falls kein Endsignal kommt
+      } else {
+        onPlayLine(line);
+      }
     } else {
       onMistake();
       player.playText('Noch nicht. Hör dir die Bilder nochmal an!');
@@ -2382,14 +2299,21 @@ function ModeSortLines({ stanzas, onPlayLine, onComplete }) {
 
 function SortStanza({ stanza, stanzaIndex, stanzaCount, onPlayLine, onMistake, onSolved }) {
   const targetLines = stanza.lines;
-  const [pool] = useState(() => shuffleDifferent(targetLines));
+  const [pool, setPool] = useState(() => shuffleDifferent(targetLines));
   const [picked, setPicked] = useState([]);
   const [hintId, setHintId] = useState(null);
   const later = useSafeTimeout();
 
-  const handlePick = (line) => {
+  const handlePick = (tapped) => {
     if (picked.length === targetLines.length) return;
     const expected = targetLines[picked.length];
+    // Gleich lautende Zeilen (z. B. ein Refrain) sind nicht zu unterscheiden: beide gelten als richtig.
+    // Dann wird die erwartete Zeile gelegt und im Vorrat mit der angetippten getauscht.
+    let line = tapped;
+    if (tapped.id !== expected.id && sameLineText(tapped, expected)) {
+      line = expected;
+      setPool((prev) => prev.map((l) => (l.id === tapped.id ? expected : l.id === expected.id ? tapped : l)));
+    }
     if (line.id === expected.id) {
       const next = [...picked, line];
       setPicked(next);
@@ -2519,7 +2443,12 @@ function CelebrationModal({ data, onClose }) {
 // ============================================================================
 // Eltern-PIN: beim ersten Öffnen festlegen (zweimal eingeben), danach bei jedem Öffnen abfragen.
 // Ohne Wartezeit bei Fehlversuchen, wie gewünscht.
+// Die PIN wird mit WebCrypto gehasht. Das gibt es nur bei sicherer Verbindung (HTTPS oder localhost).
+const HTTPS_MESSAGE =
+  'Die PIN braucht eine sichere Verbindung (HTTPS). Bitte die App über die https-Adresse öffnen (z. B. GitHub Pages).';
+
 function ParentGate({ onSuccess, onCancel }) {
+  const cryptoOk = typeof globalThis.crypto !== 'undefined' && Boolean(globalThis.crypto.subtle);
   const [pinRecord, setPinRecord] = useState(() => loadJSON(STORAGE_PIN, null));
   const isSetup = !pinRecord || !pinRecord.hash;
   const [first, setFirst] = useState('');
@@ -2539,8 +2468,20 @@ function ParentGate({ onSuccess, onCancel }) {
       return;
     }
     setBusy(true);
-    const record = await createPinRecord(first);
-    saveJSON(STORAGE_PIN, record);
+    let record;
+    try {
+      record = await createPinRecord(first);
+    } catch {
+      setBusy(false);
+      // Ohne WebCrypto steht der Hinweis schon oben im Kasten
+      setMessage(cryptoOk ? 'Die PIN konnte nicht gespeichert werden. Bitte noch einmal versuchen.' : null);
+      return;
+    }
+    if (!saveJSON(STORAGE_PIN, record)) {
+      setBusy(false);
+      setMessage('Die PIN konnte nicht gespeichert werden (Gerätespeicher voll oder privates Surfen).');
+      return;
+    }
     setPinRecord(record);
     setBusy(false);
     onSuccess();
@@ -2553,7 +2494,14 @@ function ParentGate({ onSuccess, onCancel }) {
       return;
     }
     setBusy(true);
-    const ok = await verifyPin(first, pinRecord);
+    let ok = false;
+    try {
+      ok = await verifyPin(first, pinRecord);
+    } catch {
+      setBusy(false);
+      setMessage(cryptoOk ? 'Die PIN konnte nicht geprüft werden. Bitte noch einmal versuchen.' : null);
+      return;
+    }
     setBusy(false);
     if (ok) {
       onSuccess();
@@ -2585,6 +2533,12 @@ function ParentGate({ onSuccess, onCancel }) {
       <div className="w-16 h-16 mx-auto rounded-[1.5rem] bg-cream flex items-center justify-center">
         <Lock className="w-8 h-8 text-ink" />
       </div>
+
+      {!cryptoOk && (
+        <p role="alert" className="text-sm font-bold text-ink bg-sun/30 rounded-2xl px-4 py-3">
+          {HTTPS_MESSAGE}
+        </p>
+      )}
 
       {isSetup ? (
         <form onSubmit={handleSetup} className="space-y-4">
@@ -2859,7 +2813,11 @@ function ParentDashboard({
         <div>
           <h2 className="font-extrabold text-ink">Empfohlene Lern-Reihenfolge vorgeben</h2>
           <p className="text-sm text-ink/70 mt-0.5">
-            Wenn aktiv, schaltet das Kind die Modi Schritt für Schritt frei (Hören → Puzzle → Aufsagen → Lesen).
+            Wenn aktiv, schaltet das Kind die Übungen Schritt für Schritt frei (
+            {modesForLevel(readingLevel)
+              .map((m) => m.title)
+              .join(' → ')}
+            ).
           </p>
         </div>
         <button
@@ -3159,17 +3117,13 @@ function ParentPoemEditor({ existingPoem, onSave, onCancel }) {
       const cleaned = cleanOcrText(text);
       if (!cleaned) throw new OcrError('empty', 'Es wurde kein Text erkannt. Bitte das Gedicht gerade und gut beleuchtet fotografieren.');
       discardPhoto();
+      if (rawTextRef.current.trim()) {
+        // Im Textfeld steht schon etwas: nicht ungefragt ersetzen (Zeilen-Aufnahmen hängen am Text)
+        setScan({ phase: 'confirm', progress: 1, status: '', message: null, previewUrl: null, note: null, recognized: cleaned, lowConfidence });
+        return;
+      }
       handleTextChange(cleaned);
-      setScan({
-        phase: 'done',
-        progress: 1,
-        status: '',
-        message: null,
-        previewUrl: null,
-        note: lowConfidence
-          ? 'Der Text ist schwer zu lesen. Bitte besonders genau prüfen.'
-          : 'Bitte den erkannten Text prüfen und korrigieren, bevor du speicherst.'
-      });
+      setScan(doneScanState(lowConfidence));
     } catch (err) {
       const aborted = err instanceof OcrError && err.code === 'aborted';
       setScan((s) => ({
@@ -3184,6 +3138,25 @@ function ParentPoemEditor({ existingPoem, onSave, onCancel }) {
 
   const cancelScan = () => {
     abortOcr();
+  };
+
+  const doneScanState = (lowConfidence) => ({
+    phase: 'done',
+    progress: 1,
+    status: '',
+    message: null,
+    previewUrl: null,
+    note: lowConfidence
+      ? 'Der Text ist schwer zu lesen. Bitte besonders genau prüfen.'
+      : 'Bitte den erkannten Text prüfen und korrigieren, bevor du speicherst.'
+  });
+
+  // Rückfrage beantwortet: erkannten Text ersetzen oder unten anhängen (z. B. zweite Buchseite)
+  const applyRecognized = (mode) => {
+    const recognized = scan.recognized || '';
+    const current = rawTextRef.current.trim();
+    handleTextChange(mode === 'append' && current ? `${current}\n\n${recognized}` : recognized);
+    setScan(doneScanState(scan.lowConfidence));
   };
 
   const originalKeysRef = useRef(new Set(collectAudioKeys(existingPoem)));
@@ -3201,16 +3174,36 @@ function ParentPoemEditor({ existingPoem, onSave, onCancel }) {
     []
   );
 
+  // Zeilen mit Aufnahme merken, auch wenn sie beim Tippen kurz aus dem Text verschwinden
+  // (Zeile ganz geleert). Wird die Zeile wieder getippt, bekommt sie ihre Aufnahme zurück.
+  const lineMemoryRef = useRef(null);
+  if (!lineMemoryRef.current) {
+    lineMemoryRef.current = new Map();
+    (existingPoem?.stanzas || []).flatMap((s) => s.lines).forEach((l) => {
+      if (l.audioKey) lineMemoryRef.current.set(l.id, l);
+    });
+  }
+  const reparse = (newText, prevStanzas, defaultSymbols = []) => {
+    const current = prevStanzas.flatMap((s) => s.lines);
+    current.forEach((l) => {
+      if (l.audioKey) lineMemoryRef.current.set(l.id, l);
+    });
+    return parsePoemText(newText, current, defaultSymbols, [...lineMemoryRef.current.values()]);
+  };
+
+  const rawTextRef = useRef(rawText);
+  rawTextRef.current = rawText;
+
   const handleTextChange = (newText) => {
     setRawText(newText);
-    setStanzas((prev) => parsePoemText(newText, prev.flatMap((s) => s.lines)));
+    setStanzas((prev) => reparse(newText, prev));
   };
 
   const handleLoadSample = () => {
     setTitle(SAMPLE_POEM.title);
     setDueDate(daysFromNow(7));
     setRawText(SAMPLE_POEM.rawText);
-    setStanzas((prev) => parsePoemText(SAMPLE_POEM.rawText, prev.flatMap((s) => s.lines), SAMPLE_POEM.symbols));
+    setStanzas((prev) => reparse(SAMPLE_POEM.rawText, prev, SAMPLE_POEM.symbols));
   };
 
   const togglePreview = (id, startFn) => {
@@ -3223,6 +3216,7 @@ function ParentPoemEditor({ existingPoem, onSave, onCancel }) {
   };
 
   const handleStartRecording = async (target) => {
+    if (recorder.isStarting || recorder.isRecording) return; // Doppeltipp in der Anlaufzeit
     setMicError(null);
     player.stop();
     const err = await recorder.start(target);
@@ -3268,6 +3262,7 @@ function ParentPoemEditor({ existingPoem, onSave, onCancel }) {
 
   const removeLineRecording = (lineId) => {
     player.stop();
+    lineMemoryRef.current.delete(lineId); // bewusst entfernt: nicht wiederherstellen
     setStanzas((prev) =>
       prev.map((s) => ({
         ...s,
@@ -3283,7 +3278,7 @@ function ParentPoemEditor({ existingPoem, onSave, onCancel }) {
     setSymbolPickerLineId(null);
   };
 
-  const canSave = Boolean(title.trim()) && stanzas.length > 0 && !recorder.isRecording && !busy;
+  const canSave = Boolean(title.trim()) && stanzas.length > 0 && !recorder.isRecording && !recorder.isStarting && !busy;
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -3306,7 +3301,8 @@ function ParentPoemEditor({ existingPoem, onSave, onCancel }) {
     });
   };
 
-  const recordingBlocked = (target) => busy || (recorder.isRecording && recorder.target !== target);
+  // Während das Mikrofon startet, sind alle Aufnahme-Knöpfe gesperrt
+  const recordingBlocked = (target) => busy || recorder.isStarting || (recorder.isRecording && recorder.target !== target);
 
   return (
     <form onSubmit={handleSubmit} className="space-y-6">
@@ -3439,6 +3435,38 @@ function ParentPoemEditor({ existingPoem, onSave, onCancel }) {
             </div>
           )}
 
+          {scan.phase === 'confirm' && (
+            <div className="space-y-3" role="group" aria-label="Erkannten Text übernehmen">
+              <p className="font-extrabold text-ink">Text erkannt. Im Textfeld steht schon ein Gedicht – was soll damit passieren?</p>
+              <pre className="max-h-40 overflow-auto whitespace-pre-wrap bg-cream rounded-xl p-3 text-sm font-medium text-ink font-kid">
+                {scan.recognized}
+              </pre>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => applyRecognized('replace')}
+                  className="inline-flex items-center gap-2 bg-mint text-ink font-extrabold px-5 py-3 rounded-full shadow-sm active:scale-95 transition-all"
+                >
+                  Text ersetzen
+                </button>
+                <button
+                  type="button"
+                  onClick={() => applyRecognized('append')}
+                  className="inline-flex items-center gap-2 bg-sky text-ink font-extrabold px-5 py-3 rounded-full shadow-sm active:scale-95 transition-all"
+                >
+                  Unten anhängen
+                </button>
+                <button
+                  type="button"
+                  onClick={discardScan}
+                  className="inline-flex items-center gap-2 bg-white text-ink font-bold px-5 py-3 rounded-full border-2 border-ink/15"
+                >
+                  Verwerfen
+                </button>
+              </div>
+            </div>
+          )}
+
           {scan.phase === 'done' && scan.note && <p className="text-sm font-bold text-ink">✅ Text übernommen. {scan.note}</p>}
         </div>
       </div>
@@ -3450,7 +3478,9 @@ function ParentPoemEditor({ existingPoem, onSave, onCancel }) {
           <div>
             <h2 className="text-xl font-extrabold text-ink">Tonspur der Eltern (Gesamtaufnahme)</h2>
             <p className="text-sm text-ink/70 mt-0.5">
-              Sprich das ganze Gedicht in einem Stück ein – besonders schön für Nicht-Leser. Ohne Aufnahme liest die Systemstimme vor.
+              Sprich das ganze Gedicht in einem Stück ein. Sie wird bei „Gedicht anhören“ abgespielt. In den Übungen wird jede Zeile einzeln
+              gebraucht: Damit dort deine Stimme zu hören ist, die Zeilen in Schritt 3 einzeln einsprechen. Sonst liest die Systemstimme die
+              Zeile vor.
             </p>
           </div>
         </div>
@@ -3518,7 +3548,9 @@ function ParentPoemEditor({ existingPoem, onSave, onCancel }) {
                   className="flex items-center gap-2 bg-coral hover:bg-rose-700 disabled:opacity-40 text-white font-extrabold px-5 py-3 rounded-[1.5rem] transition-all active:scale-95"
                 >
                   <Mic className="w-4 h-4" />
-                  <span>{fullAudioKey ? 'Neu einsprechen' : 'Jetzt einsprechen'}</span>
+                  <span>
+                    {recorder.startingTarget === 'full' ? 'Mikrofon startet …' : fullAudioKey ? 'Neu einsprechen' : 'Jetzt einsprechen'}
+                  </span>
                 </button>
 
                 {(fullAudioKey || stanzas.length > 0) && (
@@ -3635,7 +3667,7 @@ function ParentPoemEditor({ existingPoem, onSave, onCancel }) {
                             }`}
                           >
                             <Mic className="w-4 h-4" />
-                            <span>{line.audioKey ? 'Neu' : 'Einsprechen'}</span>
+                            <span>{recorder.startingTarget === line.id ? 'Startet …' : line.audioKey ? 'Neu' : 'Einsprechen'}</span>
                           </button>
                         )}
 
