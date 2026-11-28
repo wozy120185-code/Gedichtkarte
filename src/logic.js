@@ -162,6 +162,16 @@ export function isSpeechPass(spoken, target) {
   return matchedInOrder(spokenWords, targetWords) >= requiredWords(targetWords.length);
 }
 
+// Fortschritt eines Gedichts in Prozent, bezogen nur auf die Modi, die das Kind sehen kann
+// (sonst käme ein Kind, das noch nicht liest, nie über 50 %).
+export function progressPercent(completedModes, visibleModeIds) {
+  const visible = visibleModeIds || [];
+  if (visible.length === 0) return 0;
+  const done = new Set(completedModes || []);
+  const count = visible.filter((id) => done.has(id)).length;
+  return Math.round((count / visible.length) * 100);
+}
+
 export function sumBestStars(bestStars) {
   return Object.values(bestStars || {}).reduce((sum, n) => sum + (Number(n) || 0), 0);
 }

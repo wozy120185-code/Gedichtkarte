@@ -38,6 +38,7 @@ import {
   sumBestStars,
   cleanOcrText,
   isSpeechPass,
+  progressPercent,
   PIN_LENGTH
 } from './logic.js';
 import { recognizePhoto, abortOcr, OcrError } from './ocr.js';
@@ -80,6 +81,12 @@ const LEARNING_MODES = [
   { id: 'cloze', title: 'Lückentext', subtitle: 'Finde das fehlende Reimwort', category: 'reader', icon: Type, color: 'bg-coral/25 border-coral text-ink', accent: 'bg-coral text-white', order: 5 },
   { id: 'sort_lines', title: 'Zeilen sortieren', subtitle: 'Bringe die Verse in Ordnung', category: 'reader', icon: ListOrdered, color: 'bg-sky/20 border-sky text-ink', accent: 'bg-ink text-white', order: 6 }
 ];
+
+// Modi, die das Kind je nach Lesestufe sieht
+function modesForLevel(readingLevel) {
+  const category = readingLevel === 'reader' ? 'reader' : 'non_reader';
+  return LEARNING_MODES.filter((m) => m.category === category);
+}
 
 const STICKER_COLLECTION = ['🦊', '🦉', '🦔', '🌈', '🚀', '🦄', '🐉', '🌻', '🏆', '🎨', '🐳', '🦁'];
 const FALLBACK_WORDS = ['Sonne', 'Blatt', 'Wald', 'Stern', 'Haus', 'Wind', 'Traum', 'Baum'];
@@ -948,7 +955,6 @@ export default function App() {
           bestStars,
           stars: sumBestStars(bestStars),
           completedModes,
-          progress: Math.min(100, Math.round((completedModes.length / LEARNING_MODES.length) * 100)),
           lastPracticed: new Date().toISOString()
         };
       })
@@ -1076,9 +1082,16 @@ export default function App() {
               <span className="text-2xl sm:text-3xl font-extrabold tracking-tight text-ink block leading-none">
                 Gedichtkarte
               </span>
-              <span className="text-xs sm:text-sm font-bold text-emerald-800 flex items-center gap-1 mt-1">
-                <ShieldCheck className="w-4 h-4" /> Daten bleiben auf dem Gerät
-              </span>
+              {speechSetting ? (
+                // Mit Sprachprüfung verlässt die Sprache beim Nachsprechen das Gerät
+                <span className="text-xs sm:text-sm font-bold text-ink/70 flex items-center gap-1 mt-1">
+                  <AlertTriangle className="w-4 h-4 text-coral" /> Sprachprüfung über Apple/Google aktiv
+                </span>
+              ) : (
+                <span className="text-xs sm:text-sm font-bold text-emerald-800 flex items-center gap-1 mt-1">
+                  <ShieldCheck className="w-4 h-4" /> Daten bleiben auf dem Gerät
+                </span>
+              )}
             </div>
           </button>
 
@@ -1120,6 +1133,7 @@ export default function App() {
           <ChildHomeView
             poems={poems}
             unlockedStickers={unlockedStickers}
+            readingLevel={readingLevel}
             onSelectPoem={(poem) => {
               setSelectedPoemId(poem.id);
               setView('mode_select');
@@ -1207,7 +1221,8 @@ function DueBadge({ dueDate }) {
   );
 }
 
-function ChildHomeView({ poems, unlockedStickers, onSelectPoem, onOpenParentGate }) {
+function ChildHomeView({ poems, unlockedStickers, readingLevel, onSelectPoem, onOpenParentGate }) {
+  const visibleModeIds = modesForLevel(readingLevel).map((m) => m.id);
   const [playingPoemId, setPlayingPoemId] = useState(null);
 
   useEffect(() => () => player.stop(), []);
@@ -1229,7 +1244,7 @@ function ChildHomeView({ poems, unlockedStickers, onSelectPoem, onOpenParentGate
         <div className="flex items-center gap-4 text-center sm:text-left">
           <div className="text-6xl kid-hop" aria-hidden="true">👋</div>
           <div>
-            <h1 className="text-3xl sm:text-4xl font-extrabold text-ink">Hallo Gedichtkarte!</h1>
+            <h1 className="text-3xl sm:text-4xl font-extrabold text-ink">Hallo!</h1>
             <p className="text-ink/75 font-bold text-lg sm:text-xl mt-1">
               {poems.length > 0 ? 'Welches Gedicht möchtest du heute üben?' : 'Hier warten bald deine Gedichte auf dich!'}
             </p>
@@ -1273,6 +1288,7 @@ function ChildHomeView({ poems, unlockedStickers, onSelectPoem, onOpenParentGate
             const firstSymbol = poem.stanzas?.[0]?.lines?.[0]?.symbol || '📜';
             const totalLines = poem.stanzas?.reduce((acc, s) => acc + s.lines.length, 0) || 0;
             const isPlayingThis = playingPoemId === poem.id;
+            const progress = progressPercent(poem.completedModes, visibleModeIds);
 
             return (
               <div
@@ -1326,7 +1342,7 @@ function ChildHomeView({ poems, unlockedStickers, onSelectPoem, onOpenParentGate
 
                 <div className="space-y-2 pt-3 border-t-2 border-cream">
                   <div className="flex items-center justify-between text-base font-extrabold">
-                    <span className="text-ink/70">Fortschritt: {poem.progress || 0}%</span>
+                    <span className="text-ink/70">Fortschritt: {progress}%</span>
                     <span className="flex items-center gap-1.5 text-ink">
                       <Star className="w-5 h-5 fill-sun text-sun" />
                       {poem.stars || 0} Sterne
@@ -1335,7 +1351,7 @@ function ChildHomeView({ poems, unlockedStickers, onSelectPoem, onOpenParentGate
                   <div className="w-full h-5 bg-cream rounded-full overflow-hidden p-1">
                     <div
                       className="h-full bg-gradient-to-r from-mint to-sky rounded-full transition-all duration-500"
-                      style={{ width: `${Math.max(6, poem.progress || 0)}%` }}
+                      style={{ width: `${progress}%` }}
                     />
                   </div>
                 </div>
@@ -1354,7 +1370,7 @@ function ChildHomeView({ poems, unlockedStickers, onSelectPoem, onOpenParentGate
 function ModeSelectView({ poem, guidedOrderOnly, readingLevel, onBack, onSelectMode }) {
   const [isPlayingFull, setIsPlayingFull] = useState(false);
   const category = readingLevel === 'reader' ? 'reader' : 'non_reader';
-  const visibleModes = LEARNING_MODES.filter((m) => m.category === category);
+  const visibleModes = modesForLevel(readingLevel);
 
   useEffect(() => () => player.stop(), []);
 
@@ -1961,6 +1977,10 @@ function PuzzleStanza({ stanza, stanzaIndex, stanzaCount, onPlayLine, onMistake,
   const [hintId, setHintId] = useState(null);
   const later = useSafeTimeout();
   const done = solvedIds.length === targetLines.length;
+  // Kacheln mittig: Spaltenzahl und Breite nach Anzahl der Zeilen der Strophe
+  const cols = Math.min(targetLines.length, 4);
+  const gridCols = cols <= 1 ? 'grid-cols-1' : cols === 2 ? 'grid-cols-2' : cols === 3 ? 'grid-cols-2 sm:grid-cols-3' : 'grid-cols-2 sm:grid-cols-4';
+  const gridMaxWidth = `${cols * 11}rem`;
 
   // Anweisung je Strophe vorlesen
   useEffect(() => {
@@ -1991,12 +2011,14 @@ function PuzzleStanza({ stanza, stanzaIndex, stanzaCount, onPlayLine, onMistake,
         <span className="inline-block text-base font-extrabold text-ink bg-mint/30 px-4 py-1 rounded-full">
           {stanzaIndex + 1} / {stanzaCount}
         </span>
-        <h2 className="text-2xl sm:text-3xl font-extrabold text-ink">Welches Bild kommt zuerst?</h2>
+        <h2 className="text-2xl sm:text-3xl font-extrabold text-ink">
+          {solvedIds.length === 0 ? 'Welches Bild kommt zuerst?' : done ? 'Geschafft!' : 'Welches Bild kommt als Nächstes?'}
+        </h2>
         <p className="text-ink/65 font-bold text-lg">Tippe auf 🔊 zum Hören, dann auf das nächste Bild.</p>
       </div>
 
       <div className="bg-cream rounded-[1.5rem] p-4 sm:p-5">
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+        <div className={`grid gap-3 mx-auto ${gridCols}`} style={{ maxWidth: gridMaxWidth }}>
           {targetLines.map((line, idx) => {
             const isSolved = solvedIds.includes(line.id);
             return (
@@ -2028,7 +2050,7 @@ function PuzzleStanza({ stanza, stanzaIndex, stanzaCount, onPlayLine, onMistake,
         )}
       </div>
 
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+      <div className={`grid gap-4 mx-auto ${gridCols}`} style={{ maxWidth: gridMaxWidth }}>
         {shuffled.map((line) => {
           const isUsed = solvedIds.includes(line.id);
           const isWiggling = hintId === line.id;
@@ -2934,7 +2956,7 @@ function ParentDashboard({
                     <h3 className="text-lg font-extrabold text-ink">{poem.title}</h3>
                   </div>
                   <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs font-semibold text-ink/70">
-                    <span>Fortschritt: {poem.progress || 0}%</span>
+                    <span>Fortschritt: {progressPercent(poem.completedModes, modesForLevel(readingLevel).map((m) => m.id))}%</span>
                     <span>•</span>
                     <span>{poem.stars || 0} Sterne</span>
                     {poem.dueDate && (
@@ -3044,8 +3066,17 @@ function ParentDashboard({
           <p className="font-extrabold">Datenschutz</p>
           <p className="leading-relaxed opacity-90">
             Gedichte, Fortschritt und eure Aufnahmen werden nur lokal auf diesem Gerät gespeichert (IndexedDB / LocalStorage). Für die
-            Systemstimme wird, wenn vorhanden, eine Offline-Stimme des Geräts verwendet.
+            Systemstimme wird, wenn vorhanden, eine Offline-Stimme des Geräts verwendet. Fotos für die Texterkennung werden auf dem Gerät
+            gelesen und danach gelöscht.
           </p>
+          {speechSetting ? (
+            <p className="leading-relaxed font-bold">
+              Achtung: Die Sprachprüfung ist eingeschaltet. Beim Nachsprechen wird die Sprache des Kindes von Apple (iPad) bzw. Google (Chrome)
+              erkannt und verlässt dafür das Gerät.
+            </p>
+          ) : (
+            <p className="leading-relaxed opacity-90">Die Sprachprüfung ist aus: Beim Nachsprechen verlässt nichts das Gerät.</p>
+          )}
         </div>
       </div>
     </div>
