@@ -37,9 +37,11 @@ import {
   applyBestStars,
   sumBestStars,
   cleanOcrText,
+  isSpeechPass,
   PIN_LENGTH
 } from './logic.js';
 import { recognizePhoto, abortOcr, OcrError } from './ocr.js';
+import { createSpeechCheck, speechRecognitionAvailable } from './speech.js';
 
 // ============================================================================
 // KONSTANTEN
@@ -87,6 +89,8 @@ const STORAGE_GUIDED = 'reimheld_guided_order';
 const STORAGE_STICKERS = 'reimheld_stickers_v1';
 const STORAGE_PIN = 'reimheld_parent_pin_v1';
 const STORAGE_READING = 'reimheld_reading_level_v1';
+// Sprachprüfung beim Nachsprechen (Spracherkennung über Apple/Google). Standard: aus.
+const STORAGE_SPEECH = 'reimheld_speech_check_v1';
 
 // Anweisungen der Nicht-Leser-Modi. Sie werden vorgelesen, damit Kinder ohne Lesen sie verstehen.
 const MODE_INSTRUCTIONS = {
@@ -741,8 +745,9 @@ function useRecorder() {
       stream = await navigator.mediaDevices.getUserMedia({
         audio: { echoCancellation: true, noiseSuppression: true }
       });
-    } catch {
-      return 'Mikrofonzugriff wurde blockiert. Kein Problem: Ohne Aufnahme liest die Systemstimme vor.';
+    } catch (err) {
+      // Fehlername zeigen, damit sich die Ursache auf dem Gerät eingrenzen lässt (z. B. NotAllowedError)
+      return `Das Mikrofon ist nicht verfügbar (${err?.name || 'Fehler'}). Du kannst trotzdem weitermachen.`;
     }
     if (ref.current) {
       stream.getTracks().forEach((t) => t.stop());
@@ -842,6 +847,9 @@ export default function App() {
   const [unlockedStickers, setUnlockedStickers] = useState(() => loadJSON(STORAGE_STICKERS, ['🦊']));
   // 'non_reader' oder 'reader': bestimmt, welche Modi der Kinderbereich zeigt
   const [readingLevel, setReadingLevel] = useState(() => loadJSON(STORAGE_READING, 'non_reader'));
+  // Sprachprüfung beim Nachsprechen: nur mit Zustimmung der Eltern im Elternbereich
+  const [speechSetting, setSpeechSetting] = useState(() => loadJSON(STORAGE_SPEECH, false) === true);
+  const speechOn = speechSetting && speechRecognitionAvailable();
 
   const [view, setView] = useState('child_home');
   const [selectedPoemId, setSelectedPoemId] = useState(null);
@@ -872,6 +880,9 @@ export default function App() {
   useEffect(() => {
     saveJSON(STORAGE_READING, readingLevel);
   }, [readingLevel]);
+  useEffect(() => {
+    saveJSON(STORAGE_SPEECH, speechSetting);
+  }, [speechSetting]);
 
   useEffect(() => {
     navigator.storage?.persist?.().catch(() => {});
@@ -939,7 +950,7 @@ export default function App() {
   const handleResetAll = async () => {
     player.stop();
     await deleteAudioFromDB(poems.flatMap((p) => collectAudioKeys(p)));
-    [STORAGE_POEMS, STORAGE_GUIDED, STORAGE_STICKERS, STORAGE_PIN, STORAGE_READING].forEach((key) => {
+    [STORAGE_POEMS, STORAGE_GUIDED, STORAGE_STICKERS, STORAGE_PIN, STORAGE_READING, STORAGE_SPEECH].forEach((key) => {
       try {
         localStorage.removeItem(key);
       } catch {
@@ -950,6 +961,7 @@ export default function App() {
     setGuidedOrderOnly(false);
     setUnlockedStickers(['🦊']);
     setReadingLevel('non_reader');
+    setSpeechSetting(false);
     setSelectedPoemId(null);
     setSelectedModeId(null);
     setEditingPoemId(null);
@@ -1101,6 +1113,7 @@ export default function App() {
             modeId={selectedModeId}
             onBack={() => setView('mode_select')}
             onComplete={(stars) => handleCompleteSession(selectedPoem.id, selectedModeId, stars)}
+            speechOn={speechOn}
           />
         )}
 
@@ -1115,6 +1128,9 @@ export default function App() {
             onToggleGuidedOrder={setGuidedOrderOnly}
             readingLevel={readingLevel}
             onChangeReadingLevel={setReadingLevel}
+            speechSetting={speechSetting}
+            onChangeSpeech={setSpeechSetting}
+            speechAvailable={speechRecognitionAvailable()}
             onResetAll={handleResetAll}
             onCreateNew={() => {
               setEditingPoemId(null);
@@ -1442,7 +1458,7 @@ function ModeSelectView({ poem, guidedOrderOnly, readingLevel, onBack, onSelectM
 // ============================================================================
 // 3. SPIELMODI
 // ============================================================================
-function PlayModeContainer({ poem, modeId, onBack, onComplete }) {
+function PlayModeContainer({ poem, modeId, onBack, onComplete, speechOn }) {
   const mode = LEARNING_MODES.find((m) => m.id === modeId);
   const allLines = useMemo(() => poem.stanzas.flatMap((s) => s.lines), [poem.stanzas]);
 
@@ -1501,7 +1517,9 @@ function PlayModeContainer({ poem, modeId, onBack, onComplete }) {
         </div>
       ) : (
         <>
-          {modeId === 'listen_repeat' && <ModeListenAndRepeat lines={allLines} onPlayLine={onPlayLine} onComplete={complete} />}
+          {modeId === 'listen_repeat' && (
+            <ModeListenAndRepeat lines={allLines} onPlayLine={onPlayLine} onComplete={complete} speechOn={speechOn} />
+          )}
           {modeId === 'picture_puzzle' && <ModePicturePuzzle stanzas={poem.stanzas} onPlayLine={onPlayLine} onComplete={complete} />}
           {modeId === 'recite_help' && <ModeReciteWithHelp lines={allLines} onPlayLine={onPlayLine} onComplete={complete} />}
           {modeId === 'fade_out' && <ModeFadeOut lines={allLines} onPlayLine={onPlayLine} onComplete={complete} />}
@@ -1514,10 +1532,19 @@ function PlayModeContainer({ poem, modeId, onBack, onComplete }) {
 }
 
 // --- MODUS 1: HÖREN & NACHSPRECHEN ---
-function ModeListenAndRepeat({ lines, onPlayLine, onComplete }) {
+function ModeListenAndRepeat({ lines, onPlayLine, onComplete, speechOn }) {
   const [currentIndex, setCurrentIndex] = useState(0);
   const [phase, setPhase] = useState('listening');
   const [isPlaying, setIsPlaying] = useState(false);
+  // Auswertung: idle | recording | checking | selfcheck | ok | retry | gaveUp
+  const [check, setCheck] = useState('idle');
+  const [lineFails, setLineFails] = useState(0);
+  const failsRef = useRef(0);
+  const speechRef = useRef(null);
+  const startingRef = useRef(false);
+  const lineToken = useRef(0);
+  const handleNextRef = useRef(null);
+  const later = useSafeTimeout();
   // Aufnahme des Kindes: nur für die aktuelle Zeile im Speicher, nie dauerhaft gespeichert
   const [childUrl, setChildUrl] = useState(null);
   const [micMessage, setMicMessage] = useState(null);
@@ -1532,29 +1559,85 @@ function ModeListenAndRepeat({ lines, onPlayLine, onComplete }) {
     setChildUrl(null);
   }, []);
 
-  const stopChildRecording = useCallback(async () => {
-    const res = await recorder.stop();
-    if (!res) {
-      setMicMessage('Die Aufnahme war zu kurz.');
+  // Aufnahme beenden und das Nachsprechen auswerten (Spracherkennung, falls eingeschaltet)
+  const stopAndCheck = async () => {
+    setCheck('checking');
+    const [rec, spoken] = await Promise.all([
+      recorder.stop(),
+      speechRef.current ? speechRef.current.stop() : Promise.resolve(null)
+    ]);
+    speechRef.current = null;
+    if (!rec) {
+      setCheck('idle');
+      setMicMessage('Die Aufnahme war zu kurz. Versuch es noch einmal.');
       return;
     }
     dropChildRecording();
-    const url = URL.createObjectURL(res.blob);
+    const url = URL.createObjectURL(rec.blob);
     childUrlRef.current = url;
     setChildUrl(url);
-  }, [recorder.stop, dropChildRecording]);
+
+    const text = spoken?.text || '';
+    if (!speechOn || !text) {
+      // Ohne Auswertung bestätigt das Kind selbst
+      setCheck('selfcheck');
+      if (speechOn) setMicMessage('Ich konnte dich nicht hören. Versuch es noch einmal oder tippe „Ich habe es gesagt“.');
+      return;
+    }
+    if (isSpeechPass(text, currentLine.text)) {
+      setCheck('ok');
+      setMicMessage(null);
+      player.playText('Super, das hast du toll gesagt!');
+      later(() => handleNextRef.current && handleNextRef.current(), 2200);
+      return;
+    }
+    failsRef.current += 1;
+    const fails = lineFails + 1;
+    setLineFails(fails);
+    if (fails < 3) {
+      setCheck('retry');
+      player.playText('Fast! Hör noch einmal zu.', { onEnd: () => later(() => replayLine(), 300) });
+    } else {
+      setCheck('gaveUp');
+      player.playText('Du hast es gleich! Du schaffst das.');
+    }
+  };
 
   const startChildRecording = async () => {
+    // Doppeltipps während der Mikrofon-Freigabe ignorieren (sonst laufen zwei Aufnahmen)
+    if (startingRef.current || recorder.isRecording) return;
+    startingRef.current = true;
     setMicMessage(null);
     player.stop();
     dropChildRecording();
-    const err = await recorder.start(currentLine.id);
-    // Ausführliche Gründe des Hooks passen nur zum Vorlesen; hier eine kurze Meldung
-    if (err) setMicMessage('Das Mikrofon ist gerade nicht verfügbar.');
+    // Spracherkennung zuerst starten, solange die Tipp-Geste noch gilt (iOS)
+    let speechErr = null;
+    if (speechOn) {
+      const check = createSpeechCheck();
+      speechErr = check.start();
+      if (!speechErr) speechRef.current = check;
+    }
+    setCheck('recording');
+    let err = null;
+    try {
+      err = await recorder.start(currentLine.id);
+    } catch (e) {
+      err = `Das Mikrofon ist nicht verfügbar (${e?.name || 'Fehler'}). Du kannst trotzdem weitermachen.`;
+    } finally {
+      startingRef.current = false;
+    }
+    if (err) {
+      speechRef.current?.abort();
+      speechRef.current = null;
+      setCheck('idle');
+      setMicMessage(err);
+      return;
+    }
+    if (speechErr) setMicMessage(`${speechErr} Du kannst „Ich habe es gesagt“ tippen.`);
   };
 
   const handleMicTap = () => {
-    if (recorder.isRecording) stopChildRecording();
+    if (recorder.isRecording) stopAndCheck();
     else startChildRecording();
   };
 
@@ -1579,8 +1662,15 @@ function ModeListenAndRepeat({ lines, onPlayLine, onComplete }) {
 
   // Ablauf per Sprache: „Hör gut zu!“ → Zeile → „Jetzt bist du dran!“
   const playCurrentLine = useCallback(() => {
+    const token = ++lineToken.current;
+    const toSpeaking = () => {
+      if (lineToken.current === token) setPhase('speaking');
+    };
     setPhase('listening');
     setIsPlaying(true);
+    setCheck('idle');
+    // Die Mikrofon-Phase hängt nicht allein an Audio- oder Sprach-Endsignalen (auf iPad unzuverlässig)
+    later(toSpeaking, 7000);
     player.playText('Hör gut zu!', {
       onEnd: (interrupted) => {
         if (interrupted) {
@@ -1591,13 +1681,33 @@ function ModeListenAndRepeat({ lines, onPlayLine, onComplete }) {
           onEnd: (lineInterrupted) => {
             setIsPlaying(false);
             if (lineInterrupted) return;
-            setPhase('speaking');
+            toSpeaking();
             player.playText('Jetzt bist du dran! Sprich es laut nach!');
           }
         });
       }
     });
-  }, [currentLine, onPlayLine]);
+  }, [currentLine, onPlayLine, later]);
+
+  // Nach einem Fehlversuch: Zeile erneut vorspielen, danach wieder Aufnahme
+  const replayLine = () => {
+    const token = ++lineToken.current;
+    const toSpeaking = () => {
+      if (lineToken.current === token) setPhase('speaking');
+    };
+    dropChildRecording();
+    setPhase('listening');
+    setCheck('idle');
+    setIsPlaying(true);
+    later(toSpeaking, 7000);
+    onPlayLine(currentLine, {
+      onEnd: (interrupted) => {
+        setIsPlaying(false);
+        if (interrupted) return;
+        toSpeaking();
+      }
+    });
+  };
 
   useEffect(() => {
     playCurrentLine();
@@ -1605,19 +1715,25 @@ function ModeListenAndRepeat({ lines, onPlayLine, onComplete }) {
 
   // Laufende Aufnahme verwerfen und die Aufnahme dieser Zeile löschen
   const discardChild = async () => {
+    speechRef.current?.abort();
+    speechRef.current = null;
     if (recorder.isRecording) await recorder.stop();
     childAudioRef.current?.pause();
     dropChildRecording();
     setMicMessage(null);
   };
 
-  // „Fertig“ und „Weiter“ funktionieren auch ohne Aufnahme
+  // „Fertig“, „Weiter“ und „Ich habe es gesagt“ funktionieren auch ohne Aufnahme
   const handleNext = async () => {
     player.stop();
     await discardChild();
+    setLineFails(0);
     if (currentIndex + 1 < lines.length) setCurrentIndex((i) => i + 1);
-    else onComplete(3);
+    else onComplete(speechOn ? calcStars(failsRef.current, lines.length) : 3);
   };
+  handleNextRef.current = handleNext;
+
+  const showNext = !speechOn || check === 'selfcheck' || check === 'gaveUp';
 
   return (
     <div className="bg-white rounded-[2rem] p-6 sm:p-10 text-center space-y-7 shadow-sm">
@@ -1654,19 +1770,38 @@ function ModeListenAndRepeat({ lines, onPlayLine, onComplete }) {
           </div>
         ) : (
           <>
-            <div className="inline-flex items-center gap-3 bg-mint text-ink px-8 py-4 rounded-full font-extrabold text-xl kid-pop-in">
-              <Mic className="w-7 h-7 kid-hop" />
-              <span>Jetzt du!</span>
-            </div>
+            {check === 'ok' ? (
+              <div className="inline-flex items-center gap-3 bg-mint text-ink px-8 py-4 rounded-full font-extrabold text-2xl kid-pop-in">
+                <span className="text-4xl" aria-hidden="true">✅</span>
+                <span>Super!</span>
+              </div>
+            ) : check === 'retry' ? (
+              <div className="inline-flex items-center gap-3 bg-sun text-ink px-8 py-4 rounded-full font-extrabold text-xl kid-wiggle">
+                <span className="text-4xl" aria-hidden="true">🙉</span>
+                <span>Fast! Hör noch einmal zu.</span>
+              </div>
+            ) : check === 'gaveUp' ? (
+              <div className="inline-flex items-center gap-3 bg-coral text-white px-8 py-4 rounded-full font-extrabold text-xl">
+                <span className="text-4xl" aria-hidden="true">💪</span>
+                <span>Du hast es gleich!</span>
+              </div>
+            ) : (
+              <div className="inline-flex items-center gap-3 bg-mint text-ink px-8 py-4 rounded-full font-extrabold text-xl kid-pop-in">
+                <Mic className="w-7 h-7 kid-hop" />
+                <span>Jetzt du!</span>
+              </div>
+            )}
 
             {micMessage && (
               <div role="alert" className="inline-flex items-center gap-2 bg-sun/30 text-ink px-5 py-3 rounded-2xl font-bold text-base">
                 <AlertTriangle className="w-6 h-6 shrink-0" />
-                <span>{micMessage} Du kannst trotzdem weitermachen.</span>
+                <span>{micMessage}</span>
               </div>
             )}
 
-            {!childUrl ? (
+            {check === 'checking' ? (
+              <p className="font-extrabold text-ink text-lg">Ich höre dir zu …</p>
+            ) : check === 'ok' ? null : !childUrl ? (
               recorder.isRecording ? (
                 <button
                   type="button"
@@ -1722,15 +1857,19 @@ function ModeListenAndRepeat({ lines, onPlayLine, onComplete }) {
           <RefreshCw className="w-6 h-6" />
           <span>Nochmal hören</span>
         </button>
-        <button
-          onClick={handleNext}
-          aria-label={currentIndex + 1 < lines.length ? 'Weiter' : 'Fertig'}
-          className="w-full sm:w-auto flex items-center justify-center gap-3 bg-mint hover:brightness-95 text-ink font-extrabold text-2xl px-10 py-5 rounded-full shadow-md active:scale-95 transition-all"
-        >
-          <Check className="w-7 h-7 stroke-[3]" />
-          <span>{currentIndex + 1 < lines.length ? 'Weiter' : 'Fertig!'}</span>
-          <ChevronRight className="w-7 h-7" />
-        </button>
+        {showNext && (
+          <button
+            onClick={handleNext}
+            aria-label={check === 'selfcheck' ? 'Ich habe es gesagt' : currentIndex + 1 < lines.length ? 'Weiter' : 'Fertig'}
+            className="w-full sm:w-auto flex items-center justify-center gap-3 bg-mint hover:brightness-95 text-ink font-extrabold text-2xl px-10 py-5 rounded-full shadow-md active:scale-95 transition-all"
+          >
+            <Check className="w-7 h-7 stroke-[3]" />
+            <span>
+              {check === 'selfcheck' ? 'Ich habe es gesagt' : currentIndex + 1 < lines.length ? 'Weiter' : 'Fertig!'}
+            </span>
+            <ChevronRight className="w-7 h-7" />
+          </button>
+        )}
       </div>
     </div>
   );
@@ -2450,6 +2589,9 @@ function ParentDashboard({
   onToggleGuidedOrder,
   readingLevel,
   onChangeReadingLevel,
+  speechSetting,
+  onChangeSpeech,
+  speechAvailable,
   onResetAll,
   onCreateNew,
   onEditPoem,
@@ -2530,6 +2672,32 @@ function ParentDashboard({
             );
           })}
         </div>
+      </div>
+
+      <div className="bg-white rounded-[2rem] p-5 space-y-3 shadow-sm">
+        <div>
+          <h2 className="font-extrabold text-ink">Sprachprüfung beim Nachsprechen</h2>
+          <p className="text-sm text-ink/70 mt-0.5">
+            Das Kind spricht einen Satz nach. Dann prüft das Gerät, ob der Satz stimmt. Die Sprache wird dafür von Apple (iPad) bzw. Google (Chrome)
+            erkannt. Dabei verlässt die Sprache das Gerät. Ohne Sprachprüfung bestätigt das Kind selbst.
+          </p>
+        </div>
+        {speechAvailable ? (
+          <button
+            type="button"
+            role="switch"
+            aria-checked={speechSetting}
+            onClick={() => onChangeSpeech(!speechSetting)}
+            className="inline-flex items-center gap-3 font-extrabold text-ink"
+          >
+            <span className={`w-14 h-8 rounded-full p-1 transition-colors ${speechSetting ? 'bg-mint' : 'bg-ink/20'}`}>
+              <span className={`block w-6 h-6 rounded-full bg-white shadow transition-transform ${speechSetting ? 'translate-x-6' : 'translate-x-0'}`} />
+            </span>
+            <span>{speechSetting ? 'Sprachprüfung ist an' : 'Sprachprüfung ist aus'}</span>
+          </button>
+        ) : (
+          <p className="text-sm font-bold text-ink/70">Auf diesem Gerät ist keine Spracherkennung verfügbar. Es wird nur selbst bestätigt.</p>
+        )}
       </div>
 
       <div className="space-y-3">

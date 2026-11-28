@@ -68,6 +68,39 @@ export function cleanOcrText(raw) {
   return out.join('\n');
 }
 
+// Nachsprechen: gesprochener Text gegen Zielzeile. Anteil der Zielwörter, die vorkommen.
+export const SPEECH_PASS_SCORE = 0.7;
+
+export function normalizeSpeech(text) {
+  return String(text || '')
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .trim();
+}
+
+export function speechMatchScore(spoken, target) {
+  const targetWords = normalizeSpeech(target).split(' ').filter(Boolean);
+  if (targetWords.length === 0) return 1;
+  const pool = new Map();
+  normalizeSpeech(spoken)
+    .split(' ')
+    .filter(Boolean)
+    .forEach((w) => pool.set(w, (pool.get(w) || 0) + 1));
+  let hits = 0;
+  for (const w of targetWords) {
+    const left = pool.get(w) || 0;
+    if (left > 0) {
+      hits += 1;
+      pool.set(w, left - 1);
+    }
+  }
+  return hits / targetWords.length;
+}
+
+export function isSpeechPass(spoken, target) {
+  return speechMatchScore(spoken, target) >= SPEECH_PASS_SCORE;
+}
+
 export function sumBestStars(bestStars) {
   return Object.values(bestStars || {}).reduce((sum, n) => sum + (Number(n) || 0), 0);
 }
