@@ -48,7 +48,13 @@ function offlineServiceWorker() {
   };
 }
 
+// Versionsnummer aus package.json, wird unten rechts in der App angezeigt
+const APP_VERSION = JSON.parse(fs.readFileSync(path.join(projectDir, 'package.json'), 'utf8')).version;
+
 export default defineConfig({
   base: BASE,
+  define: {
+    __APP_VERSION__: JSON.stringify(APP_VERSION),
+  },
   plugins: [react(), tailwindcss(), offlineServiceWorker()],
 });

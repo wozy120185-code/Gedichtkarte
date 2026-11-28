@@ -69,6 +69,9 @@ function modesForLevel(readingLevel) {
   return LEARNING_MODES.filter((m) => m.category === category);
 }
 
+// Wird beim Build aus package.json eingesetzt (vite.config.js, define)
+const APP_VERSION = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '';
+
 const STICKER_COLLECTION = ['🦊', '🦉', '🦔', '🌈', '🚀', '🦄', '🐉', '🌻', '🏆', '🎨', '🐳', '🦁'];
 const FALLBACK_WORDS = ['Sonne', 'Blatt', 'Wald', 'Stern', 'Haus', 'Wind', 'Traum', 'Baum'];
 
@@ -938,6 +941,15 @@ export default function App() {
           <span>{toastMessage}</span>
         </div>
       )}
+
+      {/* Versionsanzeige unten rechts (aus package.json) */}
+      <div
+        className="fixed right-3 z-40 pointer-events-none select-none text-xs font-bold text-ink/45"
+        style={{ bottom: 'max(0.5rem, env(safe-area-inset-bottom))' }}
+        aria-label={`Version ${APP_VERSION}`}
+      >
+        ver.{APP_VERSION}
+      </div>
 
       {celebrationData && (
         <CelebrationModal
