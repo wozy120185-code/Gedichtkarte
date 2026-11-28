@@ -44,6 +44,7 @@ import {
 import { recognizePhoto, abortOcr, OcrError } from './ocr.js';
 import { SYMBOL_CATEGORIES, makeId, normalizeText, sameLineText, parsePoemText } from './poemText.js';
 import { createSpeechCheck, speechRecognitionAvailable } from './speech.js';
+import { enhanceRecording } from './audioEnhance.js';
 
 // ============================================================================
 // KONSTANTEN
@@ -716,11 +717,16 @@ function useRecorder() {
             resolve(null);
             return;
           }
-          resolve({
-            blob,
-            duration,
-            target: rec.target
-          });
+          // Leise Aufnahmen hörbar machen (Kompressor + Normalisierung); bei Problemen bleibt das Original
+          enhanceRecording(blob)
+            .catch(() => blob)
+            .then((finalBlob) =>
+              resolve({
+                blob: finalBlob,
+                duration,
+                target: rec.target
+              })
+            );
         };
         if (rec.recorder.state === 'inactive') {
           finalize();
