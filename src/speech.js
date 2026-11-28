@@ -13,6 +13,7 @@ export function createSpeechCheck() {
   let text = '';
   let error = null;
   let resolveStop = null;
+  let ended = false; // iOS beendet die Erkennung nach einer Sprechpause manchmal selbst
 
   const finish = () => {
     if (resolveStop) {
@@ -41,7 +42,11 @@ export function createSpeechCheck() {
         rec.onerror = (e) => {
           error = e?.error || 'error';
         };
-        rec.onend = finish;
+        ended = false;
+        rec.onend = () => {
+          ended = true;
+          finish();
+        };
         rec.start();
         return null;
       } catch (err) {
@@ -54,6 +59,11 @@ export function createSpeechCheck() {
       return new Promise((resolve) => {
         if (!rec) {
           resolve({ text: '', error: 'not-started' });
+          return;
+        }
+        if (ended) {
+          // Schon von selbst beendet: Ergebnis sofort liefern
+          resolve({ text: text.trim(), error });
           return;
         }
         resolveStop = resolve;

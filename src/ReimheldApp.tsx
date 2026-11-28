@@ -644,6 +644,8 @@ function useVoiceStatus() {
 
 // Anlaufzeit des Mikrofons, bevor die Aufnahme beginnt (siehe useRecorder)
 const MIC_WARMUP_MS = 400;
+// Pause zwischen Systemstimme und Aufnahme, bis iOS die Dämpfung wieder aufgehoben hat
+const TTS_TO_AUDIO_GAP_MS = 900;
 
 function pickMimeType() {
   if (typeof window.MediaRecorder === 'undefined' || !window.MediaRecorder.isTypeSupported) return '';
@@ -1561,32 +1563,49 @@ function ModeListenAndRepeat({ lines, onPlayLine, onComplete, speechOn, onRecord
     setChildUrl(null);
   }, []);
 
-  // Aufnahme beenden und das Nachsprechen auswerten (Spracherkennung, falls eingeschaltet)
+  // Sprachprüfung an: Nur die Spracherkennung hört zu, es läuft KEINE Aufnahme gleichzeitig.
+  // Auf dem iPad teilen sich Aufnahme und Spracherkennung sonst das Mikrofon, und beide bekommen
+  // fast nichts (leise Aufnahme, „Ich konnte dich nicht hören“).
+  const [recognizing, setRecognizing] = useState(false);
+  const listeningNow = recorder.isRecording || recognizing;
+
+  // Zuhören beenden und das Nachsprechen auswerten
   const stopAndCheck = async () => {
     // Zähler merken: Tippt das Kind währenddessen etwas anderes, wird dieses Ergebnis verworfen
     const token = lineToken.current;
+    const usedRecognition = recognizing;
     setCheck('checking');
-    const [rec, spoken] = await Promise.all([
-      recorder.stop(),
-      speechRef.current ? speechRef.current.stop() : Promise.resolve(null)
-    ]);
+    let rec = null;
+    let spoken = null;
+    if (usedRecognition) {
+      setRecognizing(false);
+      spoken = speechRef.current ? await speechRef.current.stop() : null;
+    } else {
+      rec = await recorder.stop();
+    }
     speechRef.current = null;
     if (lineToken.current !== token) return;
-    if (!rec) {
+    if (!usedRecognition && !rec) {
       setCheck('idle');
       setMicMessage('Die Aufnahme war zu kurz. Versuch es noch einmal.');
       return;
     }
-    dropChildRecording();
-    const url = URL.createObjectURL(rec.blob);
-    childUrlRef.current = url;
-    setChildUrl(url);
+    if (rec) {
+      dropChildRecording();
+      const url = URL.createObjectURL(rec.blob);
+      childUrlRef.current = url;
+      setChildUrl(url);
+    }
 
     const text = spoken?.text || '';
-    if (!speechOn || !text) {
-      // Ohne Auswertung bestätigt das Kind selbst
+    if (!usedRecognition) {
+      // Ohne Spracherkennung bestätigt das Kind selbst (und kann sich die Aufnahme anhören)
       setCheck('selfcheck');
-      if (speechOn) setMicMessage('Ich konnte dich nicht hören. Versuch es noch einmal oder tippe „Ich habe es gesagt“.');
+      return;
+    }
+    if (!text) {
+      setCheck('selfcheck');
+      setMicMessage('Ich konnte dich nicht hören. Versuch es noch einmal oder tippe „Ich habe es gesagt“.');
       return;
     }
     if (isSpeechPass(text, currentLine.text)) {
@@ -1610,7 +1629,7 @@ function ModeListenAndRepeat({ lines, onPlayLine, onComplete, speechOn, onRecord
           if (interrupted || lineToken.current !== token) return;
           later(() => {
             if (lineToken.current === token) replayLine();
-          }, 300);
+          }, TTS_TO_AUDIO_GAP_MS);
         }
       });
     } else {
@@ -1621,7 +1640,7 @@ function ModeListenAndRepeat({ lines, onPlayLine, onComplete, speechOn, onRecord
 
   const startChildRecording = async () => {
     // Doppeltipps während der Mikrofon-Freigabe ignorieren (sonst laufen zwei Aufnahmen)
-    if (startingRef.current || recorder.isRecording) return;
+    if (startingRef.current || recorder.isRecording || recognizing) return;
     startingRef.current = true;
     // Neue Aktion: alle noch ausstehenden Schritte (Wiederholung, Weiterschalten) ungültig machen
     lineToken.current += 1;
@@ -1629,12 +1648,19 @@ function ModeListenAndRepeat({ lines, onPlayLine, onComplete, speechOn, onRecord
     player.stop();
     childAudioRef.current?.pause();
     dropChildRecording();
-    // Spracherkennung zuerst starten, solange die Tipp-Geste noch gilt (iOS)
+    // Sprachprüfung an: nur Spracherkennung starten (noch in der Tipp-Geste, wichtig für iOS)
     let speechErr = null;
     if (speechOn) {
       const check = createSpeechCheck();
       speechErr = check.start();
-      if (!speechErr) speechRef.current = check;
+      if (!speechErr) {
+        speechRef.current = check;
+        setRecognizing(true);
+        setCheck('recording');
+        startingRef.current = false;
+        return;
+      }
+      // Spracherkennung geht nicht: normal aufnehmen, damit das Kind nicht festhängt
     }
     setCheck('recording');
     let err = null;
@@ -1656,7 +1682,7 @@ function ModeListenAndRepeat({ lines, onPlayLine, onComplete, speechOn, onRecord
   };
 
   const handleMicTap = () => {
-    if (recorder.isRecording) stopAndCheck();
+    if (listeningNow) stopAndCheck();
     else startChildRecording();
   };
 
@@ -1697,14 +1723,19 @@ function ModeListenAndRepeat({ lines, onPlayLine, onComplete, speechOn, onRecord
           setIsPlaying(false);
           return;
         }
-        onPlayLine(currentLine, {
-          onEnd: (lineInterrupted) => {
-            setIsPlaying(false);
-            if (lineInterrupted) return;
-            toSpeaking();
-            player.playText('Jetzt bist du dran! Sprich es laut nach!');
-          }
-        });
+        // Kurze Pause: iOS dämpft anderen Ton, solange die Systemstimme spricht, und regelt danach
+        // langsam hoch. Ohne Pause beginnt die Eltern-Aufnahme leise und wird erst dann laut.
+        later(() => {
+          if (lineToken.current !== token) return;
+          onPlayLine(currentLine, {
+            onEnd: (lineInterrupted) => {
+              setIsPlaying(false);
+              if (lineInterrupted) return;
+              toSpeaking();
+              player.playText('Jetzt bist du dran! Sprich es laut nach!');
+            }
+          });
+        }, TTS_TO_AUDIO_GAP_MS);
       }
     });
   }, [currentLine, onPlayLine, later]);
@@ -1742,6 +1773,7 @@ function ModeListenAndRepeat({ lines, onPlayLine, onComplete, speechOn, onRecord
     lineToken.current += 1;
     speechRef.current?.abort();
     speechRef.current = null;
+    setRecognizing(false);
     if (recorder.isRecording) await recorder.stop();
     childAudioRef.current?.pause();
     dropChildRecording();
@@ -1756,8 +1788,8 @@ function ModeListenAndRepeat({ lines, onPlayLine, onComplete, speechOn, onRecord
 
   // Der Rahmen (Kopfzeile) soll während einer Aufnahme nichts vorlesen, sonst wird es mit aufgenommen
   useEffect(() => {
-    if (onRecordingChange) onRecordingChange(recorder.isRecording || check === 'recording');
-  }, [recorder.isRecording, check, onRecordingChange]);
+    if (onRecordingChange) onRecordingChange(listeningNow || check === 'recording');
+  }, [listeningNow, check, onRecordingChange]);
 
   // „Fertig“, „Weiter“ und „Ich habe es gesagt“ funktionieren auch ohne Aufnahme
   const handleNext = async () => {
@@ -1838,7 +1870,7 @@ function ModeListenAndRepeat({ lines, onPlayLine, onComplete, speechOn, onRecord
             {check === 'checking' ? (
               <p className="font-extrabold text-ink text-lg">Ich höre dir zu …</p>
             ) : check === 'ok' ? null : !childUrl ? (
-              recorder.isRecording ? (
+              listeningNow ? (
                 <button
                   type="button"
                   onClick={handleMicTap}
