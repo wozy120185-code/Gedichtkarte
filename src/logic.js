@@ -43,6 +43,31 @@ export function applyBestStars(bestStars, modeId, stars) {
   return { bestStars: { ...map, [modeId]: best }, best, gained: best - previous };
 }
 
+// Mittlere Helligkeit (0–255) unter diesem Wert gilt als zu dunkel für die Texterkennung
+export const DARK_THRESHOLD = 70;
+
+export function isTooDark(meanLuma) {
+  return Number(meanLuma) < DARK_THRESHOLD;
+}
+
+// Bereinigt erkannten Text: Leerzeichen am Zeilenende weg, Zeilen ohne Buchstaben und Ziffern
+// verwerfen, Leerzeilen zwischen Strophen auf eine reduzieren.
+export function cleanOcrText(raw) {
+  const lines = String(raw || '')
+    .replace(/\r\n?/g, '\n')
+    .split('\n')
+    .map((line) => line.replace(/\s+/g, ' ').trim())
+    // Rauschen (Zeilen ohne Buchstaben und Ziffern) ganz entfernen, sonst wirkt es wie eine Strophentrennung
+    .filter((line) => line === '' || /[\p{L}\p{N}]/u.test(line));
+  const out = [];
+  for (const line of lines) {
+    if (line === '' && (out.length === 0 || out[out.length - 1] === '')) continue;
+    out.push(line);
+  }
+  while (out.length && out[out.length - 1] === '') out.pop();
+  return out.join('\n');
+}
+
 export function sumBestStars(bestStars) {
   return Object.values(bestStars || {}).reduce((sum, n) => sum + (Number(n) || 0), 0);
 }

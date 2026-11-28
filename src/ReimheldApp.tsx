@@ -36,8 +36,10 @@ import {
   isValidPin,
   applyBestStars,
   sumBestStars,
+  cleanOcrText,
   PIN_LENGTH
 } from './logic.js';
+import { recognizePhoto, abortOcr, OcrError } from './ocr.js';
 
 // ============================================================================
 // KONSTANTEN
@@ -2694,6 +2696,86 @@ function ParentPoemEditor({ existingPoem, onSave, onCancel }) {
   const recorder = useRecorder();
   const isRecordingFull = recorder.target === 'full';
 
+  // Texterkennung aus einem Foto: nur hier im Editor. Das Foto wird nach der Erkennung verworfen.
+  const [scan, setScan] = useState({ phase: 'idle', progress: 0, status: '', message: null, note: null, previewUrl: null });
+  const scanFileRef = useRef(null);
+  const scanUrlRef = useRef(null);
+  const scanInputRef = useRef(null);
+
+  const discardPhoto = () => {
+    if (scanUrlRef.current) URL.revokeObjectURL(scanUrlRef.current);
+    scanUrlRef.current = null;
+    scanFileRef.current = null;
+  };
+
+  useEffect(
+    () => () => {
+      discardPhoto();
+      abortOcr();
+    },
+    []
+  );
+
+  const ocrStatusText = (status) => (status && status.includes('language') ? 'Deutsch wird geladen …' : status && status.includes('core') ? 'Erkennung wird vorbereitet …' : 'Text wird gelesen …');
+
+  const handlePhotoChosen = (e) => {
+    const file = e.target.files && e.target.files[0];
+    e.target.value = ''; // dieselbe Datei kann danach erneut gewählt werden
+    if (!file) return;
+    discardPhoto();
+    scanFileRef.current = file;
+    const url = URL.createObjectURL(file);
+    scanUrlRef.current = url;
+    setScan({ phase: 'preview', progress: 0, status: '', message: null, note: null, previewUrl: url });
+  };
+
+  const discardScan = () => {
+    discardPhoto();
+    setScan({ phase: 'idle', progress: 0, status: '', message: null, note: null, previewUrl: null });
+  };
+
+  const runScan = async () => {
+    const file = scanFileRef.current;
+    if (!file) return;
+    setScan((s) => ({ ...s, phase: 'working', progress: 0, status: 'Text wird gelesen …', message: null }));
+    try {
+      const { text, lowConfidence } = await recognizePhoto(file, (m) => {
+        setScan((s) =>
+          s.phase === 'working'
+            ? { ...s, progress: typeof m.progress === 'number' ? m.progress : s.progress, status: ocrStatusText(m.status) }
+            : s
+        );
+      });
+      const cleaned = cleanOcrText(text);
+      if (!cleaned) throw new OcrError('empty', 'Es wurde kein Text erkannt. Bitte das Gedicht gerade und gut beleuchtet fotografieren.');
+      discardPhoto();
+      handleTextChange(cleaned);
+      setScan({
+        phase: 'done',
+        progress: 1,
+        status: '',
+        message: null,
+        previewUrl: null,
+        note: lowConfidence
+          ? 'Der Text ist schwer zu lesen. Bitte besonders genau prüfen.'
+          : 'Bitte den erkannten Text prüfen und korrigieren, bevor du speicherst.'
+      });
+    } catch (err) {
+      const aborted = err instanceof OcrError && err.code === 'aborted';
+      setScan((s) => ({
+        ...s,
+        phase: scanFileRef.current ? 'preview' : 'idle',
+        progress: 0,
+        status: '',
+        message: aborted ? 'Die Erkennung wurde abgebrochen.' : err?.message || 'Die Erkennung ist fehlgeschlagen.'
+      }));
+    }
+  };
+
+  const cancelScan = () => {
+    abortOcr();
+  };
+
   const originalKeysRef = useRef(new Set(collectAudioKeys(existingPoem)));
   const createdKeysRef = useRef(new Set());
   const committedRef = useRef(false);
@@ -2877,6 +2959,77 @@ function ParentPoemEditor({ existingPoem, onSave, onCancel }) {
             placeholder={`Der Wind weht buntes Laub herab,\nder kleine Igel trippelt trab.\n\nEr sucht sich Blätter weich und dicht...`}
             className="w-full border-2 border-ink/15 focus:border-sun rounded-[1.5rem] p-4 font-medium leading-relaxed outline-none"
           />
+        </div>
+
+        <div className="rounded-[1.5rem] border-2 border-dashed border-ink/20 p-4 space-y-3">
+          {/* Kamera oder Fotomediathek; keine Kamera-Berechtigung nötig */}
+          <input
+            ref={scanInputRef}
+            type="file"
+            accept="image/*"
+            capture="environment"
+            className="hidden"
+            onChange={handlePhotoChosen}
+            aria-label="Foto des Gedichts wählen"
+          />
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <p className="text-sm font-extrabold text-ink">Gedicht aus dem Buch abfotografieren</p>
+              <p className="text-xs text-ink/70 font-medium">
+                Gedruckter Text wird gut erkannt, Handschrift nicht. Das Ergebnis ist nur ein Vorschlag: Bitte den Text vor dem Speichern prüfen.
+                Das Foto wird nach der Erkennung gelöscht.
+              </p>
+            </div>
+            {(scan.phase === 'idle' || scan.phase === 'done') && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (scan.phase === 'done') discardScan();
+                  scanInputRef.current?.click();
+                }}
+                className="inline-flex items-center gap-2 bg-sky text-ink font-extrabold px-5 py-3 rounded-full shadow-sm active:scale-95 transition-all"
+              >
+                <span aria-hidden="true">📷</span>
+                <span>{scan.phase === 'done' ? 'Anderes Foto' : 'Mit Kamera erfassen'}</span>
+              </button>
+            )}
+          </div>
+
+          {scan.message && (
+            <div role="alert" className="bg-sun/30 text-ink rounded-2xl px-4 py-3 font-bold text-sm">
+              {scan.message}
+            </div>
+          )}
+
+          {scan.phase === 'preview' && scan.previewUrl && (
+            <div className="flex flex-col sm:flex-row gap-4 items-start">
+              <img src={scan.previewUrl} alt="Vorschau des Fotos" className="w-40 max-h-56 object-contain rounded-xl border-2 border-ink/10 bg-white" />
+              <div className="flex flex-wrap gap-2">
+                <button type="button" onClick={runScan} className="inline-flex items-center gap-2 bg-mint text-ink font-extrabold px-5 py-3 rounded-full shadow-sm active:scale-95 transition-all">
+                  Text erkennen
+                </button>
+                <button type="button" onClick={discardScan} className="inline-flex items-center gap-2 bg-white text-ink font-bold px-5 py-3 rounded-full border-2 border-ink/15">
+                  Foto verwerfen
+                </button>
+              </div>
+            </div>
+          )}
+
+          {scan.phase === 'working' && (
+            <div className="space-y-2" aria-live="polite">
+              <p className="font-extrabold text-ink">
+                {scan.status} {Math.round((scan.progress || 0) * 100)} %
+              </p>
+              <div className="h-3 bg-cream rounded-full overflow-hidden border border-ink/10">
+                <div className="h-full bg-mint transition-all duration-300" style={{ width: `${Math.round((scan.progress || 0) * 100)}%` }} />
+              </div>
+              <button type="button" onClick={cancelScan} className="inline-flex items-center gap-2 bg-white text-ink font-bold px-5 py-2.5 rounded-full border-2 border-ink/15">
+                Abbrechen
+              </button>
+            </div>
+          )}
+
+          {scan.phase === 'done' && scan.note && <p className="text-sm font-bold text-ink">✅ Text übernommen. {scan.note}</p>}
         </div>
       </div>
 

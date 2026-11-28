@@ -57,7 +57,8 @@ self.addEventListener('fetch', (event) => {
         }
       }
 
-      const cached = await cache.match(request, { ignoreSearch: true });
+      // Abgleich über die URL (nicht das Request-Objekt): Module-Skripte senden andere Header als fetch()
+      const cached = await cache.match(url.href, { ignoreSearch: true });
       if (cached) return cached;
       try {
         const response = await fetch(request);
