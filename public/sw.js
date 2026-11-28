@@ -1,0 +1,63 @@
+// Service Worker für den Offline-Betrieb.
+// Beim Build ersetzt vite.config.js die beiden Platzhalter unten durch die Cache-Version
+// (Hash aller Build-Dateien) und die Liste aller Dateien (relativ zum Scope).
+// Der Scope ist der Ordner, in dem der Service Worker liegt (z. B. /Gedichtkarte/).
+
+const CACHE_PREFIX = 'gedichtkarte-';
+const CACHE_VERSION = 'gedichtkarte-dev';
+const PRECACHE_URLS = [];
+
+const scopeUrl = () => self.registration.scope;
+const inScope = (path) => new URL(path, scopeUrl()).href;
+
+self.addEventListener('install', (event) => {
+  event.waitUntil(
+    (async () => {
+      const cache = await caches.open(CACHE_VERSION);
+      await cache.addAll(PRECACHE_URLS.map(inScope));
+      await self.skipWaiting();
+    })()
+  );
+});
+
+self.addEventListener('activate', (event) => {
+  event.waitUntil(
+    (async () => {
+      const keys = await caches.keys();
+      await Promise.all(
+        keys.filter((key) => key.startsWith(CACHE_PREFIX) && key !== CACHE_VERSION).map((key) => caches.delete(key))
+      );
+      await self.clients.claim();
+    })()
+  );
+});
+
+self.addEventListener('fetch', (event) => {
+  const request = event.request;
+  if (request.method !== 'GET') return;
+  const url = new URL(request.url);
+  // Nur eigene Dateien; nichts von außen anfassen
+  if (url.origin !== self.location.origin) return;
+  if (!url.href.startsWith(scopeUrl())) return;
+
+  event.respondWith(
+    (async () => {
+      const cache = await caches.open(CACHE_VERSION);
+      const cached = await cache.match(request, { ignoreSearch: true });
+      if (cached) return cached;
+      try {
+        const response = await fetch(request);
+        if (response.ok && response.type === 'basic') {
+          cache.put(request, response.clone()).catch(() => {});
+        }
+        return response;
+      } catch (err) {
+        if (request.mode === 'navigate') {
+          const fallback = await cache.match(inScope('index.html'));
+          if (fallback) return fallback;
+        }
+        throw err;
+      }
+    })()
+  );
+});

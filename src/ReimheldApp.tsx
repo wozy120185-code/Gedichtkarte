@@ -1,0 +1,3026 @@
+import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
+import {
+  Lock,
+  Unlock,
+  Volume2,
+  Mic,
+  Square,
+  Play,
+  Plus,
+  Trash2,
+  Edit3,
+  Star,
+  Award,
+  ArrowLeft,
+  Check,
+  Sparkles,
+  Headphones,
+  Puzzle,
+  HelpCircle,
+  EyeOff,
+  Type,
+  ListOrdered,
+  ShieldCheck,
+  Calendar,
+  RefreshCw,
+  ChevronRight,
+  Heart,
+  X,
+  Radio,
+  AlertTriangle,
+  Lightbulb
+} from 'lucide-react';
+import {
+  createPinRecord,
+  verifyPin,
+  isValidPin,
+  applyBestStars,
+  sumBestStars,
+  PIN_LENGTH
+} from './logic.js';
+
+// ============================================================================
+// KONSTANTEN
+// ============================================================================
+const SYMBOL_CATEGORIES = [
+  {
+    name: 'Natur & Wetter',
+    symbols: ['🌳', '🍂', '🍁', '☀️', '🌧️', '❄️', '🌈', '🌸', '🌻', '🌙', '⭐', '💨', '🌊', '🍄', '🍎']
+  },
+  {
+    name: 'Tiere',
+    symbols: ['🦔', '🐿️', '🐦', '🦉', '🦊', '🐻', '🐰', '🦋', '🐝', '🐞', '🐸', '🐶', '🐱', '🐴', '🦆']
+  },
+  {
+    name: 'Alltag & Dinge',
+    symbols: ['🏠', '🪜', '🎨', '🖌️', '🎒', '📚', '🕯️', '🎈', '🎁', '👑', '🚂', '🚲', '🧣', '🧤', '🥾']
+  },
+  {
+    name: 'Menschen & Gefühle',
+    symbols: ['🧒', '👧', '😊', '😴', '🥳', '❤️', '👏', '👀', '👂', '🎶', '✨', '💡', '🤝', '🏃', '🧚']
+  }
+];
+const DEFAULT_SYMBOLS = SYMBOL_CATEGORIES[0].symbols;
+
+const SAMPLE_POEM = {
+  title: 'Der kleine Igel im Herbst',
+  rawText: `Der Wind weht buntes Laub herab,\nder kleine Igel trippelt trab.\n\nEr sucht sich Blätter weich und dicht,\nund schläft, bis hell die Sonne bricht.`,
+  symbols: ['🍂', '🦔', '🍁', '😴']
+};
+
+const LEARNING_MODES = [
+  { id: 'listen_repeat', title: 'Hören & Nachsprechen', subtitle: 'Zuhören und laut mitsprechen', category: 'non_reader', icon: Headphones, color: 'bg-sun/25 border-sun text-ink', accent: 'bg-sun text-ink', order: 1 },
+  { id: 'picture_puzzle', title: 'Bilder-Puzzle', subtitle: 'Bilder in die richtige Reihe tippen', category: 'non_reader', icon: Puzzle, color: 'bg-mint/25 border-mint text-ink', accent: 'bg-mint text-ink', order: 2 },
+  { id: 'recite_help', title: 'Aufsagen mit Hilfe', subtitle: 'Bilder helfen dir beim Erinnern', category: 'non_reader', icon: HelpCircle, color: 'bg-sky/25 border-sky text-ink', accent: 'bg-sky text-white', order: 3 },
+  { id: 'fade_out', title: 'Wörter-Zauber', subtitle: 'Immer mehr Wörter verschwinden', category: 'reader', icon: EyeOff, color: 'bg-grape/20 border-grape text-ink', accent: 'bg-grape text-white', order: 4 },
+  { id: 'cloze', title: 'Lückentext', subtitle: 'Finde das fehlende Reimwort', category: 'reader', icon: Type, color: 'bg-coral/25 border-coral text-ink', accent: 'bg-coral text-white', order: 5 },
+  { id: 'sort_lines', title: 'Zeilen sortieren', subtitle: 'Bringe die Verse in Ordnung', category: 'reader', icon: ListOrdered, color: 'bg-sky/20 border-sky text-ink', accent: 'bg-ink text-white', order: 6 }
+];
+
+const STICKER_COLLECTION = ['🦊', '🦉', '🦔', '🌈', '🚀', '🦄', '🐉', '🌻', '🏆', '🎨', '🐳', '🦁'];
+const FALLBACK_WORDS = ['Sonne', 'Blatt', 'Wald', 'Stern', 'Haus', 'Wind', 'Traum', 'Baum'];
+
+const STORAGE_POEMS = 'reimheld_poems_v2';
+const STORAGE_GUIDED = 'reimheld_guided_order';
+const STORAGE_STICKERS = 'reimheld_stickers_v1';
+const STORAGE_PIN = 'reimheld_parent_pin_v1';
+const STORAGE_READING = 'reimheld_reading_level_v1';
+
+// Anweisungen der Nicht-Leser-Modi. Sie werden vorgelesen, damit Kinder ohne Lesen sie verstehen.
+const MODE_INSTRUCTIONS = {
+  listen_repeat: 'Hör gut zu! Danach bist du dran und sprichst es laut nach.',
+  picture_puzzle: 'Lege die Bilder in die richtige Reihenfolge. Tippe auf das Bild, das als Nächstes kommt.',
+  recite_help: 'Sag das Gedicht laut auf. Die Bilder helfen dir. Wenn du stockst, tippe auf ein Bild.'
+};
+
+// ============================================================================
+// ALLGEMEINE HILFSFUNKTIONEN
+// ============================================================================
+const makeId = (prefix) =>
+  `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+
+function toLocalISODate(date) {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function daysFromNow(days) {
+  const d = new Date();
+  d.setDate(d.getDate() + days);
+  return toLocalISODate(d);
+}
+
+function daysUntil(isoDate) {
+  if (!isoDate) return null;
+  const [y, m, d] = isoDate.split('-').map(Number);
+  if (!y || !m || !d) return null;
+  const target = new Date(y, m - 1, d);
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  return Math.round((target - today) / 86400000);
+}
+
+function formatDate(isoDate) {
+  const [y, m, d] = (isoDate || '').split('-');
+  return y && m && d ? `${d}.${m}.${y}` : isoDate;
+}
+
+function formatSeconds(sec) {
+  const m = Math.floor(sec / 60).toString().padStart(2, '0');
+  const s = Math.floor(sec % 60).toString().padStart(2, '0');
+  return `${m}:${s}`;
+}
+
+function shuffle(arr) {
+  const copy = [...arr];
+  for (let i = copy.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [copy[i], copy[j]] = [copy[j], copy[i]];
+  }
+  return copy;
+}
+
+// Mischt so, dass die Reihenfolge nicht zufällig schon stimmt
+function shuffleDifferent(arr) {
+  if (arr.length < 2) return [...arr];
+  let result = shuffle(arr);
+  for (let i = 0; i < 10 && result.every((x, idx) => x === arr[idx]); i++) {
+    result = shuffle(arr);
+  }
+  return result;
+}
+
+const normalizeText = (t) =>
+  (t || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+
+function bigrams(s) {
+  const t = ` ${s} `;
+  const map = new Map();
+  for (let i = 0; i < t.length - 1; i++) {
+    const b = t.slice(i, i + 2);
+    map.set(b, (map.get(b) || 0) + 1);
+  }
+  return map;
+}
+
+function similarity(a, b) {
+  if (!a || !b) return 0;
+  if (a === b) return 1;
+  const A = bigrams(a);
+  const B = bigrams(b);
+  let inter = 0;
+  let total = 0;
+  A.forEach((count, key) => {
+    total += count;
+    inter += Math.min(count, B.get(key) || 0);
+  });
+  B.forEach((count) => {
+    total += count;
+  });
+  return (2 * inter) / total;
+}
+
+const WORD_RE = /^([^\p{L}\p{N}]*)(.*?)([^\p{L}\p{N}]*)$/u;
+function splitWord(word) {
+  const m = word.match(WORD_RE);
+  return m ? { lead: m[1], core: m[2], trail: m[3] } : { lead: '', core: word, trail: '' };
+}
+
+// Zerlegt eine Zeile in Text davor, letztes echtes Wort und Satzzeichen danach
+function splitLastWord(text) {
+  const tokens = text.split(/\s+/).filter(Boolean);
+  let idx = -1;
+  for (let i = tokens.length - 1; i >= 0; i--) {
+    if (/[\p{L}\p{N}]/u.test(tokens[i])) {
+      idx = i;
+      break;
+    }
+  }
+  if (idx === -1) return { prefix: text, lead: '', target: '', suffix: '' };
+  const { lead, core, trail } = splitWord(tokens[idx]);
+  const rest = tokens.slice(idx + 1).join(' ');
+  return {
+    prefix: tokens.slice(0, idx).join(' '),
+    lead,
+    target: core,
+    suffix: trail + (rest ? ` ${rest}` : '')
+  };
+}
+
+function calcStars(mistakes, total) {
+  if (mistakes === 0) return 3;
+  if (mistakes <= Math.max(1, Math.ceil(total / 3))) return 2;
+  return 1;
+}
+
+function collectAudioKeys(poem) {
+  if (!poem) return [];
+  return [
+    poem.fullAudioKey,
+    ...(poem.stanzas || []).flatMap((s) => s.lines.map((l) => l.audioKey))
+  ].filter(Boolean);
+}
+
+function hasParentVoice(poem) {
+  return collectAudioKeys(poem).length > 0;
+}
+
+function loadJSON(key, fallback) {
+  try {
+    const saved = localStorage.getItem(key);
+    return saved ? JSON.parse(saved) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function saveJSON(key, value) {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// ============================================================================
+// GEDICHTTEXT IN STROPHEN/ZEILEN GLIEDERN (MIT STABILER ZUORDNUNG)
+// ============================================================================
+function parsePoemText(rawText, existingLines = [], defaultSymbols = []) {
+  const stanzaTexts = rawText
+    .trim()
+    .split(/\n\s*\n/)
+    .map((block) => block.split('\n').map((l) => l.trim()).filter(Boolean))
+    .filter((lines) => lines.length > 0);
+
+  const flat = stanzaTexts.flat();
+  const used = new Set();
+  const matchIdx = flat.map(() => -1);
+  const keysOf = (l) => [normalizeText(l.text), normalizeText(l.anchorText || l.text)];
+
+  // 1. Exakter Text-Treffer (aktueller Text oder Text zum Zeitpunkt der Aufnahme)
+  flat.forEach((text, i) => {
+    const n = normalizeText(text);
+    const found = existingLines.findIndex((l, j) => !used.has(j) && keysOf(l).includes(n));
+    if (found !== -1) {
+      matchIdx[i] = found;
+      used.add(found);
+    }
+  });
+
+  // 2. Ähnlicher Text (Tippfehler korrigiert)
+  flat.forEach((text, i) => {
+    if (matchIdx[i] !== -1) return;
+    const n = normalizeText(text);
+    let best = -1;
+    let bestScore = 0.55;
+    existingLines.forEach((l, j) => {
+      if (used.has(j)) return;
+      const [a, b] = keysOf(l);
+      const score = Math.max(similarity(n, a), similarity(n, b));
+      if (score > bestScore) {
+        best = j;
+        bestScore = score;
+      }
+    });
+    if (best !== -1) {
+      matchIdx[i] = best;
+      used.add(best);
+    }
+  });
+
+  // 3. Gleiche Zeilenanzahl = reine Bearbeitung -> Position beibehalten
+  if (flat.length === existingLines.length) {
+    flat.forEach((_, i) => {
+      if (matchIdx[i] === -1 && !used.has(i)) {
+        matchIdx[i] = i;
+        used.add(i);
+      }
+    });
+  }
+
+  let g = 0;
+  return stanzaTexts.map((lines, sIdx) => ({
+    id: `stanza-${sIdx}`,
+    position: sIdx,
+    lines: lines.map((text) => {
+      const i = g++;
+      const prev = matchIdx[i] !== -1 ? existingLines[matchIdx[i]] : null;
+      return {
+        id: prev?.id || makeId('line'),
+        text,
+        // Für Zeilen mit Aufnahme merken wir uns den eingesprochenen Text
+        anchorText: prev?.audioKey ? prev.anchorText || prev.text : text,
+        symbol: prev?.symbol || defaultSymbols[i] || DEFAULT_SYMBOLS[i % DEFAULT_SYMBOLS.length],
+        audioKey: prev?.audioKey || null
+      };
+    })
+  }));
+}
+
+// ============================================================================
+// INDEXEDDB FÜR AUFNAHMEN (ARRAYBUFFER + MIME-TYPE, LOKAL + IN-MEMORY-FALLBACK)
+// ============================================================================
+const DB_NAME = 'ReimheldAudioDB';
+const STORE_NAME = 'audioBlobs';
+let dbPromise = null;
+const memoryAudioStore = new Map();
+
+function openAudioDB() {
+  if (typeof indexedDB === 'undefined') return Promise.reject(new Error('IndexedDB fehlt'));
+  if (!dbPromise) {
+    dbPromise = new Promise((resolve, reject) => {
+      try {
+        const req = indexedDB.open(DB_NAME, 1);
+        req.onupgradeneeded = () => {
+          const db = req.result;
+          if (!db.objectStoreNames.contains(STORE_NAME)) db.createObjectStore(STORE_NAME);
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => {
+          dbPromise = null;
+          reject(req.error);
+        };
+        req.onblocked = () => {
+          dbPromise = null;
+          reject(new Error('IndexedDB blockiert'));
+        };
+      } catch (err) {
+        dbPromise = null;
+        reject(err);
+      }
+    });
+  }
+  return dbPromise;
+}
+
+async function serializeAudioPayload(blob) {
+  if (!(blob instanceof Blob)) return blob;
+  const type = blob.type || '';
+  if (typeof blob.arrayBuffer === 'function') {
+    try {
+      const buffer = await blob.arrayBuffer();
+      return { __reimheldAudio: true, buffer, type };
+    } catch {
+      return blob;
+    }
+  }
+  return blob;
+}
+
+function deserializeAudioBlob(data) {
+  if (!data) return null;
+  if (typeof data === 'string') {
+    return data.length > 0 ? { url: data, revoke: () => {} } : null;
+  }
+  if (data instanceof Blob) {
+    if (data.size < 200) return null;
+    const url = URL.createObjectURL(data);
+    return { url, revoke: () => URL.revokeObjectURL(url) };
+  }
+  if (data && data.__reimheldAudio && data.buffer) {
+    const blob = new Blob([data.buffer], data.type ? { type: data.type } : undefined);
+    if (blob.size < 200) return null;
+    const url = URL.createObjectURL(blob);
+    return { url, revoke: () => URL.revokeObjectURL(url) };
+  }
+  return null;
+}
+
+async function saveAudioToDB(key, blob) {
+  if (blob instanceof Blob) {
+    memoryAudioStore.set(key, blob);
+  }
+  try {
+    const db = await openAudioDB();
+    const payload = await serializeAudioPayload(blob);
+    const saved = await new Promise((resolve) => {
+      try {
+        const tx = db.transaction(STORE_NAME, 'readwrite');
+        tx.objectStore(STORE_NAME).put(payload, key);
+        tx.oncomplete = () => resolve(true);
+        tx.onerror = () => resolve(false);
+        tx.onabort = () => resolve(false);
+      } catch {
+        resolve(false);
+      }
+    });
+    if (saved) return true;
+    return blob instanceof Blob && blob.size >= 200;
+  } catch {
+    return blob instanceof Blob && blob.size >= 200;
+  }
+}
+
+async function loadAudioFromDB(key) {
+  if (!key) return null;
+  try {
+    const db = await openAudioDB();
+    const fromDb = await new Promise((resolve) => {
+      try {
+        const req = db.transaction(STORE_NAME, 'readonly').objectStore(STORE_NAME).get(key);
+        req.onsuccess = () => resolve(req.result || null);
+        req.onerror = () => resolve(null);
+      } catch {
+        resolve(null);
+      }
+    });
+    if (fromDb) return fromDb;
+  } catch {
+    // Fallback auf In-Memory-Store
+  }
+  return memoryAudioStore.get(key) || null;
+}
+
+async function deleteAudioFromDB(keys) {
+  const list = (Array.isArray(keys) ? keys : [keys]).filter(Boolean);
+  if (list.length === 0) return;
+  list.forEach((k) => memoryAudioStore.delete(k));
+  try {
+    const db = await openAudioDB();
+    await new Promise((resolve) => {
+      try {
+        const tx = db.transaction(STORE_NAME, 'readwrite');
+        const store = tx.objectStore(STORE_NAME);
+        list.forEach((k) => store.delete(k));
+        tx.oncomplete = resolve;
+        tx.onerror = resolve;
+        tx.onabort = resolve;
+      } catch {
+        resolve();
+      }
+    });
+  } catch {
+    // Ignorieren
+  }
+}
+
+async function loadAudioSource(key) {
+  const data = await loadAudioFromDB(key);
+  return deserializeAudioBlob(data);
+}
+
+// ============================================================================
+// SPRACHAUSGABE & ZENTRALER AUDIO-PLAYER
+// ============================================================================
+const hasTTS = () =>
+  typeof window !== 'undefined' &&
+  'speechSynthesis' in window &&
+  typeof window.SpeechSynthesisUtterance !== 'undefined';
+
+function getGermanVoices() {
+  if (!hasTTS()) return [];
+  return window.speechSynthesis
+    .getVoices()
+    .filter((v) => (v.lang || '').toLowerCase().replace('_', '-').startsWith('de'));
+}
+
+function getVoiceStatus() {
+  if (!hasTTS()) return 'none';
+  if (window.speechSynthesis.getVoices().length === 0) return 'unknown';
+  const de = getGermanVoices();
+  if (de.length === 0) return 'no-german';
+  return de.some((v) => v.localService) ? 'local' : 'online';
+}
+
+/*
+ * Es spielt immer nur EINE Wiedergabe. Jeder neue Aufruf stoppt die vorherige.
+ * onEnd(interrupted) wird genau einmal aufgerufen: false = normal beendet,
+ * true = durch stop() oder eine neue Wiedergabe abgebrochen.
+ */
+const player = (() => {
+  let session = 0;
+  let audioEl = null;
+  let revokeFn = null;
+  let endCallback = null;
+  let timer = null;
+  // eslint-disable-next-line no-unused-vars
+  let utteranceRef = null; // verhindert Garbage Collection (Chrome-Bug: onend feuert sonst nicht)
+
+  const release = () => {
+    if (audioEl) {
+      audioEl.onended = null;
+      audioEl.onerror = null;
+      audioEl.pause();
+      audioEl = null;
+    }
+    if (revokeFn) {
+      revokeFn();
+      revokeFn = null;
+    }
+    clearTimeout(timer);
+    timer = null;
+  };
+
+  const stop = () => {
+    session += 1;
+    release();
+    utteranceRef = null;
+    if (hasTTS()) window.speechSynthesis.cancel();
+    const cb = endCallback;
+    endCallback = null;
+    if (cb) cb(true);
+  };
+
+  const finish = (id) => {
+    if (id !== session) return;
+    release();
+    const cb = endCallback;
+    endCallback = null;
+    if (cb) cb(false);
+  };
+
+  const speak = (id, text, onStart, done) => {
+    if (!hasTTS()) {
+      onStart();
+      timer = setTimeout(() => {
+        if (id === session) done();
+      }, Math.min(5000, 800 + text.length * 70));
+      return;
+    }
+    const u = new window.SpeechSynthesisUtterance(text);
+    u.lang = 'de-DE';
+    const localVoice = getGermanVoices().find((v) => v.localService);
+    if (localVoice) u.voice = localVoice;
+    u.rate = 0.88;
+    u.pitch = 1.08;
+
+    let finished = false;
+    const fin = () => {
+      if (finished || id !== session) return;
+      finished = true;
+      utteranceRef = null;
+      done();
+    };
+    u.onstart = () => {
+      if (id === session) onStart();
+    };
+    u.onend = fin;
+    u.onerror = fin;
+    utteranceRef = u;
+    timer = setTimeout(fin, 4000 + text.length * 160);
+    window.speechSynthesis.resume();
+    window.speechSynthesis.speak(u);
+  };
+
+  const playKey = async (id, key, onStart, done, fail) => {
+    const src = await loadAudioSource(key);
+    if (id !== session) {
+      if (src) src.revoke();
+      return;
+    }
+    if (!src) {
+      fail();
+      return;
+    }
+    const a = new Audio();
+    a.preload = 'auto';
+    a.src = src.url;
+    audioEl = a;
+    revokeFn = src.revoke;
+    let settled = false;
+    const once = (fn) => () => {
+      if (settled || id !== session) return;
+      settled = true;
+      fn();
+    };
+    a.onended = once(done);
+    a.onerror = () => {
+      console.warn('Audio-Wiedergabe fehlgeschlagen für Schlüssel:', key, a.error);
+      once(fail)();
+    };
+    a.load();
+    a.play()
+      .then(() => {
+        if (id === session && !settled) onStart();
+      })
+      .catch((err) => {
+        console.warn('Audio play() abgelehnt für Schlüssel:', key, err);
+        once(fail)();
+      });
+  };
+
+  const runQueue = (id, queue, onStart, gap) => {
+    const step = () => {
+      if (id !== session) return;
+      const item = queue.shift();
+      if (!item) {
+        finish(id);
+        return;
+      }
+      const next = () => {
+        if (id !== session) return;
+        release();
+        if (queue.length > 0 && gap) timer = setTimeout(step, gap);
+        else step();
+      };
+      const fail = () => {
+        if (id !== session) return;
+        release();
+        if (item.fallback) queue.unshift(...item.fallback);
+        else if (item.text) queue.unshift({ text: item.text });
+        step();
+      };
+      if (item.key) {
+        playKey(id, item.key, onStart, next, fail);
+      } else if (item.text) {
+        speak(id, item.text, onStart, next);
+      } else {
+        step();
+      }
+    };
+    step();
+  };
+
+  const start = (items, { onStart, onEnd } = {}, gap = 0) => {
+    stop();
+    const id = session;
+    endCallback = onEnd || null;
+    let started = false;
+    const startOnce = () => {
+      if (started || id !== session) return;
+      started = true;
+      if (onStart) onStart();
+    };
+    runQueue(id, [...items], startOnce, gap);
+  };
+
+  const poemLineItems = (poem) => [
+    { text: poem.title },
+    ...(poem.stanzas || []).flatMap((s) => s.lines).map((l) => ({ key: l.audioKey, text: l.text }))
+  ];
+
+  return {
+    stop,
+    playText: (text, cbs) => start([{ text }], cbs),
+    playLine: (line, cbs) => start([{ key: line.audioKey, text: line.text }], cbs),
+    // Gesamtaufnahme bevorzugt; sonst Zeile für Zeile (Zeilen-Aufnahme oder Systemstimme)
+    playPoem: (poem, cbs) => {
+      const lines = poemLineItems(poem);
+      start(poem.fullAudioKey ? [{ key: poem.fullAudioKey, fallback: lines }] : lines, cbs, 350);
+    },
+    // Für Spielmodi: zuerst Zeilenaufnahme, sonst Gesamtaufnahme des Gedichts,
+    // und synthetische Stimme nur wenn für das Gedicht gar keine Aufnahme vorhanden ist.
+    playForPoemMode: (poem, line, cbs) => {
+      if (line?.audioKey) {
+        start([{ key: line.audioKey, text: line.text }], cbs);
+        return;
+      }
+      if (poem?.fullAudioKey) {
+        start(
+          [{ key: poem.fullAudioKey, fallback: [{ key: poem.fullAudioKey, text: line?.text || poem.title }] }],
+          cbs
+        );
+        return;
+      }
+      const anyLineKey = (poem?.stanzas || []).flatMap((s) => s.lines).find((l) => Boolean(l.audioKey))?.audioKey;
+      if (anyLineKey) {
+        start([{ key: anyLineKey, text: line?.text || poem.title }], cbs);
+        return;
+      }
+      start([{ text: line?.text || poem?.title || '' }], cbs);
+    }
+  };
+})();
+
+// ============================================================================
+// HOOKS
+// ============================================================================
+function useSafeTimeout() {
+  const timers = useRef(new Set());
+  useEffect(() => {
+    const set = timers.current;
+    return () => set.forEach(clearTimeout);
+  }, []);
+  return useCallback((fn, ms) => {
+    const t = setTimeout(() => {
+      timers.current.delete(t);
+      fn();
+    }, ms);
+    timers.current.add(t);
+  }, []);
+}
+
+function useVoiceStatus() {
+  const [status, setStatus] = useState(getVoiceStatus);
+  useEffect(() => {
+    if (!hasTTS()) return undefined;
+    const update = () => setStatus(getVoiceStatus());
+    window.speechSynthesis.addEventListener?.('voiceschanged', update);
+    const t = setTimeout(update, 800);
+    return () => {
+      window.speechSynthesis.removeEventListener?.('voiceschanged', update);
+      clearTimeout(t);
+    };
+  }, []);
+  return status;
+}
+
+function pickMimeType() {
+  if (typeof window.MediaRecorder === 'undefined' || !window.MediaRecorder.isTypeSupported) return '';
+  const candidates = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg;codecs=opus'];
+  return candidates.find((t) => window.MediaRecorder.isTypeSupported(t)) || '';
+}
+
+function useRecorder() {
+  const [target, setTarget] = useState(null); // 'full' | Zeilen-ID | null
+  const [seconds, setSeconds] = useState(0);
+  const ref = useRef(null);
+
+  const start = useCallback(async (newTarget) => {
+    if (ref.current) return 'Es läuft bereits eine Aufnahme.';
+    if (!navigator.mediaDevices?.getUserMedia || typeof window.MediaRecorder === 'undefined') {
+      return 'Aufnehmen wird hier nicht unterstützt (Browser oder fehlende HTTPS-Verbindung). Die Systemstimme liest stattdessen vor.';
+    }
+    let stream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true }
+      });
+    } catch {
+      return 'Mikrofonzugriff wurde blockiert. Kein Problem: Ohne Aufnahme liest die Systemstimme vor.';
+    }
+    if (ref.current) {
+      stream.getTracks().forEach((t) => t.stop());
+      return 'Es läuft bereits eine Aufnahme.';
+    }
+    let recorder;
+    try {
+      const mimeType = pickMimeType();
+      recorder = mimeType
+        ? new window.MediaRecorder(stream, { mimeType })
+        : new window.MediaRecorder(stream);
+    } catch {
+      stream.getTracks().forEach((t) => t.stop());
+      return 'Die Aufnahme konnte nicht gestartet werden.';
+    }
+    const rec = { recorder, stream, chunks: [], startTime: Date.now(), target: newTarget, timer: null };
+    recorder.ondataavailable = (e) => {
+      if (e.data && e.data.size > 0) rec.chunks.push(e.data);
+    };
+    ref.current = rec;
+    recorder.start(200);
+    setSeconds(0);
+    setTarget(newTarget);
+    rec.timer = setInterval(
+      () => setSeconds(Math.floor((Date.now() - rec.startTime) / 1000)),
+      200
+    );
+    return null;
+  }, []);
+
+  const stop = useCallback(
+    () =>
+      new Promise((resolve) => {
+        const rec = ref.current;
+        if (!rec) {
+          resolve(null);
+          return;
+        }
+        ref.current = null;
+        setTarget(null);
+        clearInterval(rec.timer);
+        const duration = Math.max(1, Math.round((Date.now() - rec.startTime) / 1000));
+        const finalize = () => {
+          rec.stream.getTracks().forEach((t) => t.stop());
+          if (rec.chunks.length === 0) {
+            resolve(null);
+            return;
+          }
+          const type = rec.recorder.mimeType || rec.chunks[0].type || '';
+          const blob = new Blob(rec.chunks, type ? { type } : undefined);
+          if (blob.size < 200) {
+            resolve(null);
+            return;
+          }
+          resolve({
+            blob,
+            duration,
+            target: rec.target
+          });
+        };
+        if (rec.recorder.state === 'inactive') {
+          finalize();
+        } else {
+          rec.recorder.onstop = finalize;
+          rec.recorder.stop();
+        }
+      }),
+    []
+  );
+
+  useEffect(
+    () => () => {
+      const rec = ref.current;
+      if (!rec) return;
+      ref.current = null;
+      clearInterval(rec.timer);
+      rec.recorder.onstop = null;
+      try {
+        if (rec.recorder.state !== 'inactive') rec.recorder.stop();
+      } catch {
+        // Ignorieren
+      }
+      rec.stream.getTracks().forEach((t) => t.stop());
+    },
+    []
+  );
+
+  return { target, seconds, isRecording: target !== null, start, stop };
+}
+
+// ============================================================================
+// APP
+// ============================================================================
+export default function App() {
+  const [poems, setPoems] = useState(() => loadJSON(STORAGE_POEMS, []));
+  const [guidedOrderOnly, setGuidedOrderOnly] = useState(() => loadJSON(STORAGE_GUIDED, false) === true);
+  const [unlockedStickers, setUnlockedStickers] = useState(() => loadJSON(STORAGE_STICKERS, ['🦊']));
+  // 'non_reader' oder 'reader': bestimmt, welche Modi der Kinderbereich zeigt
+  const [readingLevel, setReadingLevel] = useState(() => loadJSON(STORAGE_READING, 'non_reader'));
+
+  const [view, setView] = useState('child_home');
+  const [selectedPoemId, setSelectedPoemId] = useState(null);
+  const [selectedModeId, setSelectedModeId] = useState(null);
+  const [editingPoemId, setEditingPoemId] = useState(null);
+  const [toastMessage, setToastMessage] = useState(null);
+  const [celebrationData, setCelebrationData] = useState(null);
+
+  const toastTimerRef = useRef(null);
+  const showToast = useCallback((msg) => {
+    clearTimeout(toastTimerRef.current);
+    setToastMessage(msg);
+    toastTimerRef.current = setTimeout(() => setToastMessage(null), 3200);
+  }, []);
+  useEffect(() => () => clearTimeout(toastTimerRef.current), []);
+
+  useEffect(() => {
+    if (!saveJSON(STORAGE_POEMS, poems)) {
+      showToast('Speichern fehlgeschlagen – der Gerätespeicher ist voll.');
+    }
+  }, [poems, showToast]);
+  useEffect(() => {
+    saveJSON(STORAGE_GUIDED, guidedOrderOnly);
+  }, [guidedOrderOnly]);
+  useEffect(() => {
+    saveJSON(STORAGE_STICKERS, unlockedStickers);
+  }, [unlockedStickers]);
+  useEffect(() => {
+    saveJSON(STORAGE_READING, readingLevel);
+  }, [readingLevel]);
+
+  useEffect(() => {
+    navigator.storage?.persist?.().catch(() => {});
+  }, []);
+
+  const selectedPoem = poems.find((p) => p.id === selectedPoemId) || null;
+  const totalStars = poems.reduce((sum, p) => sum + (p.stars || 0), 0);
+  const inParentArea = view === 'parent_dashboard' || view === 'parent_editor';
+
+  const goHome = () => {
+    player.stop();
+    setView('child_home');
+    setSelectedPoemId(null);
+    setSelectedModeId(null);
+  };
+
+  const handleCompleteSession = (poemId, modeId, earnedStars) => {
+    const poem = poems.find((p) => p.id === poemId);
+    const firstTime = !(poem?.completedModes || []).includes(modeId);
+    // Pro Modus zählt nur der beste Stand, nicht die Summe aller Wiederholungen
+    const { bestStars, best, gained } = applyBestStars(poem?.bestStars, modeId, earnedStars);
+
+    setPoems((prev) =>
+      prev.map((p) => {
+        if (p.id !== poemId) return p;
+        const completedModes = Array.from(new Set([...(p.completedModes || []), modeId]));
+        return {
+          ...p,
+          bestStars,
+          stars: sumBestStars(bestStars),
+          completedModes,
+          progress: Math.min(100, Math.round((completedModes.length / LEARNING_MODES.length) * 100)),
+          lastPracticed: new Date().toISOString()
+        };
+      })
+    );
+
+    let sticker = null;
+    if (firstTime) {
+      const available = STICKER_COLLECTION.filter((s) => !unlockedStickers.includes(s));
+      if (available.length > 0) {
+        sticker = available[0];
+        setUnlockedStickers((prev) => (prev.includes(sticker) ? prev : [...prev, sticker]));
+      }
+    }
+
+    setCelebrationData({
+      earned: earnedStars,
+      best,
+      gained,
+      sticker,
+      modeTitle: LEARNING_MODES.find((m) => m.id === modeId)?.title || 'Übung'
+    });
+  };
+
+  const handleDeletePoem = async (poemId) => {
+    const target = poems.find((p) => p.id === poemId);
+    if (!target) return;
+    await deleteAudioFromDB(collectAudioKeys(target));
+    setPoems((prev) => prev.filter((p) => p.id !== poemId));
+    showToast('Gedicht und Aufnahmen wurden gelöscht.');
+  };
+
+  // Nur nach Bestätigung im Elternbereich aufrufen. Löscht alle lokalen Daten inklusive PIN.
+  const handleResetAll = async () => {
+    player.stop();
+    await deleteAudioFromDB(poems.flatMap((p) => collectAudioKeys(p)));
+    [STORAGE_POEMS, STORAGE_GUIDED, STORAGE_STICKERS, STORAGE_PIN, STORAGE_READING].forEach((key) => {
+      try {
+        localStorage.removeItem(key);
+      } catch {
+        // Ignorieren
+      }
+    });
+    setPoems([]);
+    setGuidedOrderOnly(false);
+    setUnlockedStickers(['🦊']);
+    setReadingLevel('non_reader');
+    setSelectedPoemId(null);
+    setSelectedModeId(null);
+    setEditingPoemId(null);
+    setCelebrationData(null);
+    setView('child_home');
+    showToast('Alle Daten auf diesem Gerät wurden gelöscht.');
+  };
+
+  const handleInsertSample = () => {
+    const newPoem = {
+      id: makeId('poem'),
+      title: SAMPLE_POEM.title,
+      rawText: SAMPLE_POEM.rawText,
+      dueDate: daysFromNow(7),
+      fullAudioKey: null,
+      fullAudioDuration: 0,
+      stanzas: parsePoemText(SAMPLE_POEM.rawText, [], SAMPLE_POEM.symbols),
+      progress: 0,
+      stars: 0,
+      completedModes: [],
+      createdAt: new Date().toISOString()
+    };
+    setPoems((prev) => [newPoem, ...prev]);
+    showToast('Beispiel-Gedicht eingefügt!');
+  };
+
+  const handleSavePoem = (poemData) => {
+    if (editingPoemId) {
+      setPoems((prev) => prev.map((p) => (p.id === editingPoemId ? { ...p, ...poemData } : p)));
+      showToast('Gedicht & Tonspur gespeichert!');
+    } else {
+      setPoems((prev) => [
+        {
+          id: makeId('poem'),
+          ...poemData,
+          progress: 0,
+          stars: 0,
+          completedModes: [],
+          createdAt: new Date().toISOString()
+        },
+        ...prev
+      ]);
+      showToast('Neues Gedicht gespeichert!');
+    }
+    setView('parent_dashboard');
+  };
+
+  return (
+    <div className="min-h-screen bg-cream text-ink font-kid selection:bg-sun/40 flex flex-col">
+      {toastMessage && (
+        <div
+          role="status"
+          className="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 bg-ink text-white px-6 py-3 rounded-3xl shadow-xl flex items-center gap-3 text-lg font-bold kid-pop-in"
+        >
+          <Sparkles className="w-6 h-6 text-sun shrink-0" />
+          <span>{toastMessage}</span>
+        </div>
+      )}
+
+      {celebrationData && (
+        <CelebrationModal
+          data={celebrationData}
+          onClose={() => {
+            player.stop();
+            setCelebrationData(null);
+            setView('mode_select');
+          }}
+        />
+      )}
+
+      <header className="sticky top-0 z-30 bg-cream/90 backdrop-blur-md border-b-2 border-sun/40 px-4 sm:px-6 py-3">
+        <div className="max-w-4xl mx-auto flex items-center justify-between gap-2">
+          <button onClick={goHome} className="flex items-center gap-3 group text-left rounded-3xl focus:outline-none focus-visible:ring-4 focus-visible:ring-sky/50">
+            <div className="w-12 h-12 sm:w-14 sm:h-14 rounded-3xl bg-gradient-to-br from-sun to-coral flex items-center justify-center text-3xl shadow-md kid-hop group-hover:scale-105 transition-transform" aria-hidden="true">
+              🦁
+            </div>
+            <div>
+              <span className="text-2xl sm:text-3xl font-extrabold tracking-tight text-ink block leading-none">
+                Gedichtkarte
+              </span>
+              <span className="text-xs sm:text-sm font-bold text-emerald-800 flex items-center gap-1 mt-1">
+                <ShieldCheck className="w-4 h-4" /> Daten bleiben auf dem Gerät
+              </span>
+            </div>
+          </button>
+
+          <div className="flex items-center gap-2 sm:gap-3">
+            {!inParentArea && (
+              <div className="flex items-center gap-2 bg-sun/25 border-2 border-sun px-4 py-2 rounded-full shadow-sm" title="Gesammelte Sterne">
+                <Star className="w-6 h-6 text-sun fill-sun" />
+                <span className="font-extrabold text-ink text-lg sm:text-xl">{totalStars}</span>
+              </div>
+            )}
+
+            {inParentArea ? (
+              <button
+                onClick={goHome}
+                className="flex items-center gap-2 bg-mint hover:brightness-95 text-ink font-extrabold px-5 py-3 rounded-full shadow-sm transition-all active:scale-95 text-base"
+              >
+                <ArrowLeft className="w-4 h-4" />
+                <span>Zum Kinderbereich</span>
+              </button>
+            ) : (
+              <button
+                onClick={() => {
+                  player.stop();
+                  setView('parent_gate');
+                }}
+                className="flex items-center gap-2 bg-white hover:bg-slate-50 border-2 border-ink/15 text-ink font-bold px-4 py-3 rounded-full transition-all active:scale-95 text-sm sm:text-base"
+              >
+                <Lock className="w-4 h-4 text-ink/70" />
+                <span className="hidden sm:inline">Elternbereich</span>
+                <span className="sm:hidden">Eltern</span>
+              </button>
+            )}
+          </div>
+        </div>
+      </header>
+
+      <main className="flex-1 max-w-4xl w-full mx-auto px-4 sm:px-6 py-6 sm:py-8">
+        {view === 'child_home' && (
+          <ChildHomeView
+            poems={poems}
+            unlockedStickers={unlockedStickers}
+            onSelectPoem={(poem) => {
+              setSelectedPoemId(poem.id);
+              setView('mode_select');
+            }}
+            onOpenParentGate={() => setView('parent_gate')}
+          />
+        )}
+
+        {view === 'mode_select' && selectedPoem && (
+          <ModeSelectView
+            poem={selectedPoem}
+            guidedOrderOnly={guidedOrderOnly}
+            readingLevel={readingLevel}
+            onBack={() => setView('child_home')}
+            onSelectMode={(modeId) => {
+              setSelectedModeId(modeId);
+              setView('play_mode');
+            }}
+          />
+        )}
+
+        {view === 'play_mode' && selectedPoem && selectedModeId && (
+          <PlayModeContainer
+            poem={selectedPoem}
+            modeId={selectedModeId}
+            onBack={() => setView('mode_select')}
+            onComplete={(stars) => handleCompleteSession(selectedPoem.id, selectedModeId, stars)}
+          />
+        )}
+
+        {view === 'parent_gate' && (
+          <ParentGate onSuccess={() => setView('parent_dashboard')} onCancel={() => setView('child_home')} />
+        )}
+
+        {view === 'parent_dashboard' && (
+          <ParentDashboard
+            poems={poems}
+            guidedOrderOnly={guidedOrderOnly}
+            onToggleGuidedOrder={setGuidedOrderOnly}
+            readingLevel={readingLevel}
+            onChangeReadingLevel={setReadingLevel}
+            onResetAll={handleResetAll}
+            onCreateNew={() => {
+              setEditingPoemId(null);
+              setView('parent_editor');
+            }}
+            onEditPoem={(poemId) => {
+              setEditingPoemId(poemId);
+              setView('parent_editor');
+            }}
+            onDeletePoem={handleDeletePoem}
+            onQuickInsertSample={handleInsertSample}
+          />
+        )}
+
+        {view === 'parent_editor' && (
+          <ParentPoemEditor
+            key={editingPoemId || 'new'}
+            existingPoem={poems.find((p) => p.id === editingPoemId) || null}
+            onSave={handleSavePoem}
+            onCancel={() => setView('parent_dashboard')}
+          />
+        )}
+      </main>
+    </div>
+  );
+}
+
+// ============================================================================
+// 1. KINDER-STARTSEITE
+// ============================================================================
+function DueBadge({ dueDate }) {
+  const days = daysUntil(dueDate);
+  if (days === null || days < 0) return null;
+  const label =
+    days === 0 ? 'Heute ist Vortrag! 🎤' : days === 1 ? 'Morgen ist Vortrag!' : `Noch ${days} Tage bis zum Vortrag`;
+  return (
+    <span className="inline-flex items-center gap-1.5 bg-sky/25 text-ink text-sm font-extrabold px-3 py-1 rounded-full">
+      <Calendar className="w-3 h-3" /> {label}
+    </span>
+  );
+}
+
+function ChildHomeView({ poems, unlockedStickers, onSelectPoem, onOpenParentGate }) {
+  const [playingPoemId, setPlayingPoemId] = useState(null);
+
+  useEffect(() => () => player.stop(), []);
+
+  const togglePlay = (poem) => {
+    if (playingPoemId === poem.id) {
+      player.stop();
+      return;
+    }
+    player.playPoem(poem, {
+      onEnd: () => setPlayingPoemId((cur) => (cur === poem.id ? null : cur))
+    });
+    setPlayingPoemId(poem.id);
+  };
+
+  return (
+    <div className="space-y-8">
+      <div className="bg-gradient-to-r from-sun/30 via-coral/15 to-sky/20 rounded-[2rem] p-5 sm:p-7 flex flex-col lg:flex-row items-center justify-between gap-5">
+        <div className="flex items-center gap-4 text-center sm:text-left">
+          <div className="text-6xl kid-hop" aria-hidden="true">👋</div>
+          <div>
+            <h1 className="text-3xl sm:text-4xl font-extrabold text-ink">Hallo Gedichtkarte!</h1>
+            <p className="text-ink/75 font-bold text-lg sm:text-xl mt-1">
+              {poems.length > 0 ? 'Welches Gedicht möchtest du heute üben?' : 'Hier warten bald deine Gedichte auf dich!'}
+            </p>
+          </div>
+        </div>
+
+        <div className="bg-white rounded-3xl px-5 py-3 shadow-sm flex flex-col items-center sm:items-end">
+          <span className="text-sm font-extrabold text-ink/70 mb-2 flex items-center gap-1.5">
+            <Award className="w-5 h-5 text-coral" /> Deine Sticker ({unlockedStickers.length}/{STICKER_COLLECTION.length})
+          </span>
+          <div className="flex flex-wrap justify-center gap-2 text-3xl">
+            {unlockedStickers.map((sticker) => (
+              <span key={sticker} className="w-12 h-12 bg-cream rounded-2xl flex items-center justify-center kid-pop-in">
+                {sticker}
+              </span>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      {poems.length === 0 ? (
+        <div className="bg-white rounded-[2rem] p-8 sm:p-12 text-center space-y-6 shadow-sm">
+          <div className="w-28 h-28 mx-auto bg-sky/25 rounded-full flex items-center justify-center text-6xl kid-hop" aria-hidden="true">📖</div>
+          <div className="max-w-md mx-auto space-y-2">
+            <h2 className="text-3xl font-extrabold text-ink">Noch kein Gedicht da!</h2>
+            <p className="text-ink/75 text-lg sm:text-xl font-bold leading-relaxed">
+              Deine Eltern können dein Schulgedicht eingeben und direkt für dich einsprechen.
+            </p>
+          </div>
+          <button
+            onClick={onOpenParentGate}
+            className="inline-flex items-center gap-3 bg-grape hover:brightness-95 text-white font-extrabold text-xl px-8 py-5 rounded-full shadow-md transition-all active:scale-95"
+          >
+            <Lock className="w-5 h-5" />
+            <span>Elternbereich öffnen</span>
+          </button>
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+          {poems.map((poem) => {
+            const firstSymbol = poem.stanzas?.[0]?.lines?.[0]?.symbol || '📜';
+            const totalLines = poem.stanzas?.reduce((acc, s) => acc + s.lines.length, 0) || 0;
+            const isPlayingThis = playingPoemId === poem.id;
+
+            return (
+              <div
+                key={poem.id}
+                className="group bg-white hover:-translate-y-1 border-4 border-white shadow-md hover:shadow-xl rounded-[2rem] p-6 transition-all duration-300 flex flex-col justify-between gap-5"
+              >
+                <button
+                  type="button"
+                  onClick={() => onSelectPoem(poem)}
+                  className="flex items-start gap-5 text-left rounded-3xl focus:outline-none focus-visible:ring-4 focus-visible:ring-sky/50 active:scale-[0.98] transition-transform"
+                >
+                  <span className="w-24 h-24 shrink-0 rounded-3xl bg-sky/20 flex items-center justify-center text-6xl group-hover:scale-110 transition-transform">
+                    {firstSymbol}
+                  </span>
+                  <span className="flex-1 min-w-0 flex flex-col items-start gap-2">
+                    {hasParentVoice(poem) && (
+                      <span className="inline-flex items-center gap-1.5 bg-coral/20 text-ink text-sm font-extrabold px-3 py-1 rounded-full">
+                        <Heart className="w-4 h-4 fill-coral text-coral" /> Von Mama/Papa 🎙️
+                      </span>
+                    )}
+                    <span className="text-2xl sm:text-3xl font-extrabold text-ink line-clamp-2 leading-tight">
+                      {poem.title}
+                    </span>
+                    <span className="text-base font-bold text-ink/60">
+                      {poem.stanzas.length} {poem.stanzas.length === 1 ? 'Strophe' : 'Strophen'} • {totalLines} Zeilen
+                    </span>
+                    <DueBadge dueDate={poem.dueDate} />
+                  </span>
+                  <ChevronRight className="w-7 h-7 text-ink/40 shrink-0 self-center" aria-hidden="true" />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => togglePlay(poem)}
+                  className={`w-full py-4 px-5 rounded-full font-extrabold text-lg flex items-center justify-center gap-3 transition-all active:scale-95 ${
+                    isPlayingThis ? 'bg-coral text-white' : 'bg-sun hover:brightness-95 text-ink'
+                  }`}
+                >
+                  {isPlayingThis ? (
+                    <>
+                      <Square className="w-5 h-5 fill-white" />
+                      <span>Stopp</span>
+                    </>
+                  ) : (
+                    <>
+                      <Volume2 className="w-6 h-6" />
+                      <span>Gedicht anhören</span>
+                    </>
+                  )}
+                </button>
+
+                <div className="space-y-2 pt-3 border-t-2 border-cream">
+                  <div className="flex items-center justify-between text-base font-extrabold">
+                    <span className="text-ink/70">Fortschritt: {poem.progress || 0}%</span>
+                    <span className="flex items-center gap-1.5 text-ink">
+                      <Star className="w-5 h-5 fill-sun text-sun" />
+                      {poem.stars || 0} Sterne
+                    </span>
+                  </div>
+                  <div className="w-full h-5 bg-cream rounded-full overflow-hidden p-1">
+                    <div
+                      className="h-full bg-gradient-to-r from-mint to-sky rounded-full transition-all duration-500"
+                      style={{ width: `${Math.max(6, poem.progress || 0)}%` }}
+                    />
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ============================================================================
+// 2. LERNMODUS-AUSWAHL
+// ============================================================================
+function ModeSelectView({ poem, guidedOrderOnly, readingLevel, onBack, onSelectMode }) {
+  const [isPlayingFull, setIsPlayingFull] = useState(false);
+  const category = readingLevel === 'reader' ? 'reader' : 'non_reader';
+  const visibleModes = LEARNING_MODES.filter((m) => m.category === category);
+
+  useEffect(() => () => player.stop(), []);
+
+  const toggleFullAudio = () => {
+    if (isPlayingFull) {
+      player.stop();
+      return;
+    }
+    player.playPoem(poem, { onEnd: () => setIsPlayingFull(false) });
+    setIsPlayingFull(true);
+  };
+
+  const completedModes = poem.completedModes || [];
+  const nextRecommended = visibleModes.find((m) => !completedModes.includes(m.id)) || visibleModes[0];
+
+  const renderModeCard = (mode) => {
+    const IconComponent = mode.icon;
+    const isCompleted = completedModes.includes(mode.id);
+    const isRecommended = nextRecommended.id === mode.id && !isCompleted;
+    const isLocked = guidedOrderOnly && !isCompleted && mode.order > nextRecommended.order;
+
+    return (
+      <div
+        key={mode.id}
+        className={`relative rounded-[2rem] border-4 transition-all flex items-stretch shadow-sm ${
+          isLocked ? 'bg-slate-100 border-slate-200 opacity-60' : `${mode.color} hover:shadow-md`
+        }`}
+      >
+        {isRecommended && (
+          <span
+            className="absolute -top-4 left-6 bg-coral text-white text-2xl px-3 py-0.5 rounded-full shadow-sm kid-hop"
+            role="img"
+            aria-label="Hier starten"
+          >
+            👉
+          </span>
+        )}
+
+        <button
+          type="button"
+          disabled={isLocked}
+          onClick={() => onSelectMode(mode.id)}
+          className="flex-1 flex items-center gap-5 p-5 text-left rounded-[2rem] disabled:cursor-not-allowed focus:outline-none focus-visible:ring-4 focus-visible:ring-sky/50 enabled:active:scale-[0.98] transition-transform"
+        >
+          <span
+            className={`w-16 h-16 sm:w-20 sm:h-20 rounded-3xl ${isLocked ? 'bg-slate-300' : mode.accent} flex items-center justify-center shrink-0 shadow-sm ${isRecommended ? 'kid-hop' : ''}`}
+          >
+            {isLocked ? <Lock className="w-8 h-8" /> : <IconComponent className="w-10 h-10" />}
+          </span>
+          <span className="flex flex-col">
+            <span className="flex items-center gap-2">
+              <span className="text-xl sm:text-2xl font-extrabold">{mode.title}</span>
+              {isCompleted && (
+                <span className="inline-flex items-center justify-center w-8 h-8 rounded-full bg-mint text-ink" aria-label="geschafft">
+                  <Check className="w-4 h-4 stroke-[3]" />
+                </span>
+              )}
+            </span>
+            <span className="text-sm sm:text-base opacity-85 font-medium mt-0.5">{mode.subtitle}</span>
+          </span>
+        </button>
+
+        <div className="flex items-center pr-4">
+          <button
+            type="button"
+            onClick={() => player.playText(`${mode.title}. ${mode.subtitle}`)}
+            aria-label={`${mode.title} vorlesen`}
+            className="w-14 h-14 rounded-full bg-white hover:bg-cream border-2 border-ink/15 flex items-center justify-center shrink-0 active:scale-90 transition-transform"
+          >
+            <Volume2 className="w-7 h-7 text-ink" />
+          </button>
+        </div>
+      </div>
+    );
+  };
+
+  return (
+    <div className="space-y-6">
+      <div className="bg-white rounded-[2rem] p-5 sm:p-7 flex flex-col sm:flex-row sm:items-center justify-between gap-5 shadow-sm">
+        <div className="flex items-center gap-4">
+          <button
+            onClick={onBack}
+            className="w-14 h-14 rounded-full bg-cream hover:bg-sun/30 flex items-center justify-center shrink-0 active:scale-95"
+            aria-label="Zurück"
+          >
+            <ArrowLeft className="w-7 h-7 text-ink" />
+          </button>
+          <div className="space-y-1.5">
+            {hasParentVoice(poem) && (
+              <span className="inline-flex items-center gap-1.5 bg-coral/20 text-ink text-sm font-extrabold px-3 py-1 rounded-full">
+                <Heart className="w-4 h-4 fill-coral text-coral" /> Von Mama/Papa 🎙️
+              </span>
+            )}
+            <h1 className="text-3xl sm:text-4xl font-extrabold text-ink leading-tight">{poem.title}</h1>
+            <DueBadge dueDate={poem.dueDate} />
+          </div>
+        </div>
+
+        <button
+          onClick={toggleFullAudio}
+          aria-label={isPlayingFull ? 'Stopp' : 'Gedicht komplett anhören'}
+          className={`flex items-center justify-center gap-3 px-7 py-5 rounded-full font-extrabold text-lg shadow-md transition-all active:scale-95 ${
+            isPlayingFull ? 'bg-coral text-white kid-wiggle' : 'bg-sun hover:brightness-95 text-ink'
+          }`}
+        >
+          {isPlayingFull ? (
+            <>
+              <Square className="w-6 h-6 fill-white" />
+              <span>Stopp</span>
+            </>
+          ) : (
+            <>
+              <Volume2 className="w-7 h-7" />
+              <span>Gedicht anhören</span>
+            </>
+          )}
+        </button>
+      </div>
+
+      <section className="space-y-4">
+        <div className="flex items-center gap-3 px-1">
+          <span className="text-4xl kid-hop" aria-hidden="true">{category === 'reader' ? '📖' : '👂'}</span>
+          <h2 className="text-xl sm:text-2xl font-extrabold text-ink">
+            {category === 'reader' ? 'Mit Wörtern & Text' : 'Mit Bildern & Hören (ohne Lesen)'}
+          </h2>
+        </div>
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          {visibleModes.map(renderModeCard)}
+        </div>
+      </section>
+    </div>
+  );
+}
+
+// ============================================================================
+// 3. SPIELMODI
+// ============================================================================
+function PlayModeContainer({ poem, modeId, onBack, onComplete }) {
+  const mode = LEARNING_MODES.find((m) => m.id === modeId);
+  const allLines = useMemo(() => poem.stanzas.flatMap((s) => s.lines), [poem.stanzas]);
+
+  const onPlayLine = useCallback(
+    (line, cbs) => {
+      player.playForPoemMode(poem, line, cbs);
+    },
+    [poem]
+  );
+
+  // Verhindert doppelte Belohnung durch Doppeltipp
+  const completedRef = useRef(false);
+  const complete = useCallback(
+    (stars = 3) => {
+      if (completedRef.current) return;
+      completedRef.current = true;
+      onComplete(stars);
+    },
+    [onComplete]
+  );
+
+  useEffect(() => () => player.stop(), []);
+
+  return (
+    <div className="space-y-6">
+      <div className="flex items-center justify-between gap-3 bg-white rounded-[2rem] p-4 shadow-sm">
+        <button
+          onClick={onBack}
+          aria-label="Zurück"
+          className="flex items-center gap-2 px-5 py-3 rounded-full bg-cream hover:bg-sun/30 font-extrabold text-ink active:scale-95"
+        >
+          <ArrowLeft className="w-6 h-6" />
+          <span className="hidden sm:inline">Zurück</span>
+        </button>
+        <div className="text-center min-w-0">
+          <span className="text-sm font-bold text-ink/55 block truncate">{poem.title}</span>
+          <h1 className="text-xl sm:text-2xl font-extrabold text-ink">{mode?.title}</h1>
+        </div>
+        {MODE_INSTRUCTIONS[modeId] ? (
+          <button
+            type="button"
+            onClick={() => player.playText(MODE_INSTRUCTIONS[modeId])}
+            aria-label="Anweisung vorlesen"
+            className="w-14 h-14 rounded-full bg-sky/25 hover:bg-sky/40 flex items-center justify-center shrink-0 active:scale-95"
+          >
+            <Volume2 className="w-7 h-7 text-ink" />
+          </button>
+        ) : (
+          <div className="w-12" />
+        )}
+      </div>
+
+      {allLines.length === 0 ? (
+        <div className="bg-white rounded-[2rem] p-8 text-center font-extrabold text-ink/70 shadow-sm">
+          Dieses Gedicht hat noch keine Zeilen.
+        </div>
+      ) : (
+        <>
+          {modeId === 'listen_repeat' && <ModeListenAndRepeat lines={allLines} onPlayLine={onPlayLine} onComplete={complete} />}
+          {modeId === 'picture_puzzle' && <ModePicturePuzzle stanzas={poem.stanzas} onPlayLine={onPlayLine} onComplete={complete} />}
+          {modeId === 'recite_help' && <ModeReciteWithHelp lines={allLines} onPlayLine={onPlayLine} onComplete={complete} />}
+          {modeId === 'fade_out' && <ModeFadeOut lines={allLines} onPlayLine={onPlayLine} onComplete={complete} />}
+          {modeId === 'cloze' && <ModeClozeTest lines={allLines} onPlayLine={onPlayLine} onComplete={complete} />}
+          {modeId === 'sort_lines' && <ModeSortLines stanzas={poem.stanzas} onPlayLine={onPlayLine} onComplete={complete} />}
+        </>
+      )}
+    </div>
+  );
+}
+
+// --- MODUS 1: HÖREN & NACHSPRECHEN ---
+function ModeListenAndRepeat({ lines, onPlayLine, onComplete }) {
+  const [currentIndex, setCurrentIndex] = useState(0);
+  const [phase, setPhase] = useState('listening');
+  const [isPlaying, setIsPlaying] = useState(false);
+  const currentLine = lines[currentIndex];
+
+  // Ablauf per Sprache: „Hör gut zu!“ → Zeile → „Jetzt bist du dran!“
+  const playCurrentLine = useCallback(() => {
+    setPhase('listening');
+    setIsPlaying(true);
+    player.playText('Hör gut zu!', {
+      onEnd: (interrupted) => {
+        if (interrupted) {
+          setIsPlaying(false);
+          return;
+        }
+        onPlayLine(currentLine, {
+          onEnd: (lineInterrupted) => {
+            setIsPlaying(false);
+            if (lineInterrupted) return;
+            setPhase('speaking');
+            player.playText('Jetzt bist du dran! Sprich es laut nach!');
+          }
+        });
+      }
+    });
+  }, [currentLine, onPlayLine]);
+
+  useEffect(() => {
+    playCurrentLine();
+  }, [playCurrentLine]);
+
+  const handleNext = () => {
+    player.stop();
+    if (currentIndex + 1 < lines.length) setCurrentIndex((i) => i + 1);
+    else onComplete(3);
+  };
+
+  return (
+    <div className="bg-white rounded-[2rem] p-6 sm:p-10 text-center space-y-7 shadow-sm">
+      <div className="flex flex-wrap justify-center gap-2" aria-label={`Zeile ${currentIndex + 1} von ${lines.length}`}>
+        {lines.map((line, idx) => (
+          <div
+            key={line.id}
+            className={`h-4 rounded-full transition-all ${
+              idx === currentIndex ? 'w-12 bg-sun' : idx < currentIndex ? 'w-4 bg-mint' : 'w-4 bg-cream border border-ink/10'
+            }`}
+          />
+        ))}
+      </div>
+
+      <div className="py-2">
+        <button
+          onClick={playCurrentLine}
+          aria-label="Nochmal anhören"
+          className={`w-40 h-40 sm:w-52 sm:h-52 mx-auto rounded-full flex items-center justify-center text-8xl sm:text-9xl shadow-lg transition-all ${
+            isPlaying ? 'bg-sun scale-105 kid-wiggle' : 'bg-cream border-8 border-sun hover:scale-105'
+          }`}
+        >
+          {currentLine.symbol}
+        </button>
+      </div>
+
+      <p className="text-3xl sm:text-4xl font-extrabold text-ink max-w-lg mx-auto leading-snug">„{currentLine.text}“</p>
+
+      <div className="min-h-[84px] flex items-center justify-center" aria-live="polite">
+        {phase === 'listening' ? (
+          <div className="inline-flex items-center gap-3 bg-sky text-white px-8 py-4 rounded-full font-extrabold text-xl animate-pulse">
+            <Headphones className="w-7 h-7" />
+            <span>Hör gut zu!</span>
+          </div>
+        ) : (
+          <div className="inline-flex items-center gap-3 bg-mint text-ink px-8 py-4 rounded-full font-extrabold text-xl kid-pop-in">
+            <Mic className="w-7 h-7 kid-hop" />
+            <span>Jetzt du!</span>
+          </div>
+        )}
+      </div>
+
+      <div className="flex flex-col sm:flex-row items-center justify-center gap-4 pt-2">
+        <button
+          onClick={playCurrentLine}
+          aria-label="Nochmal hören"
+          className="w-full sm:w-auto flex items-center justify-center gap-3 bg-cream hover:bg-sun/30 text-ink font-extrabold text-xl px-7 py-5 rounded-full border-2 border-ink/10 active:scale-95 transition-all"
+        >
+          <RefreshCw className="w-6 h-6" />
+          <span>Nochmal hören</span>
+        </button>
+        <button
+          onClick={handleNext}
+          aria-label={currentIndex + 1 < lines.length ? 'Weiter' : 'Fertig'}
+          className="w-full sm:w-auto flex items-center justify-center gap-3 bg-mint hover:brightness-95 text-ink font-extrabold text-2xl px-10 py-5 rounded-full shadow-md active:scale-95 transition-all"
+        >
+          <Check className="w-7 h-7 stroke-[3]" />
+          <span>{currentIndex + 1 < lines.length ? 'Weiter' : 'Fertig!'}</span>
+          <ChevronRight className="w-7 h-7" />
+        </button>
+      </div>
+    </div>
+  );
+}
+
+// --- MODUS 2: BILDER-PUZZLE ---
+function ModePicturePuzzle({ stanzas, onPlayLine, onComplete }) {
+  const [stanzaIndex, setStanzaIndex] = useState(0);
+  const mistakesRef = useRef(0);
+  const totalLines = useMemo(() => stanzas.reduce((n, s) => n + s.lines.length, 0), [stanzas]);
+
+  const handleSolved = () => {
+    if (stanzaIndex + 1 < stanzas.length) setStanzaIndex((i) => i + 1);
+    else onComplete(calcStars(mistakesRef.current, totalLines));
+  };
+
+  return (
+    <PuzzleStanza
+      key={stanzas[stanzaIndex].id}
+      stanza={stanzas[stanzaIndex]}
+      stanzaIndex={stanzaIndex}
+      stanzaCount={stanzas.length}
+      onPlayLine={onPlayLine}
+      onMistake={() => {
+        mistakesRef.current += 1;
+      }}
+      onSolved={handleSolved}
+    />
+  );
+}
+
+function PuzzleStanza({ stanza, stanzaIndex, stanzaCount, onPlayLine, onMistake, onSolved }) {
+  const targetLines = stanza.lines;
+  const [shuffled] = useState(() => shuffleDifferent(targetLines));
+  const [solvedIds, setSolvedIds] = useState([]);
+  const [hintId, setHintId] = useState(null);
+  const later = useSafeTimeout();
+  const done = solvedIds.length === targetLines.length;
+
+  // Anweisung je Strophe vorlesen
+  useEffect(() => {
+    player.playText(MODE_INSTRUCTIONS.picture_puzzle);
+    return undefined;
+  }, []);
+
+  const place = (line) => {
+    if (done || solvedIds.includes(line.id)) return;
+    const expected = targetLines[solvedIds.length];
+    if (line.id === expected.id) {
+      const next = [...solvedIds, line.id];
+      setSolvedIds(next);
+      setHintId(null);
+      onPlayLine(line);
+      if (next.length === targetLines.length) later(onSolved, 1600);
+    } else {
+      onMistake();
+      player.playText('Noch nicht. Hör dir die Bilder nochmal an!');
+      setHintId(line.id);
+      later(() => setHintId((cur) => (cur === line.id ? null : cur)), 900);
+    }
+  };
+
+  return (
+    <div className="bg-white rounded-[2rem] p-6 sm:p-8 space-y-7 shadow-sm">
+      <div className="text-center space-y-2">
+        <span className="inline-block text-base font-extrabold text-ink bg-mint/30 px-4 py-1 rounded-full">
+          {stanzaIndex + 1} / {stanzaCount}
+        </span>
+        <h2 className="text-2xl sm:text-3xl font-extrabold text-ink">Welches Bild kommt zuerst?</h2>
+        <p className="text-ink/65 font-bold text-lg">Tippe auf 🔊 zum Hören, dann auf das nächste Bild.</p>
+      </div>
+
+      <div className="bg-cream rounded-[1.5rem] p-4 sm:p-5">
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+          {targetLines.map((line, idx) => {
+            const isSolved = solvedIds.includes(line.id);
+            return (
+              <div
+                key={line.id}
+                className={`h-32 rounded-3xl border-4 flex flex-col items-center justify-center p-2 transition-all ${
+                  isSolved ? 'bg-white border-mint kid-pop-in' : 'bg-white/60 border-dashed border-ink/20'
+                }`}
+              >
+                {isSolved ? (
+                  <>
+                    <span className="text-5xl">{line.symbol}</span>
+                    <span className="text-sm font-bold text-ink/70 text-center line-clamp-1 mt-1">{line.text}</span>
+                  </>
+                ) : (
+                  <span className="text-3xl font-extrabold text-ink/35">{idx + 1}</span>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
+      <div className="min-h-[48px] text-center" aria-live="polite">
+        {hintId && (
+          <span className="inline-flex items-center gap-2 bg-sun text-ink font-extrabold px-5 py-2.5 rounded-full text-lg kid-wiggle">
+            🙉 Noch nicht – hör nochmal zu!
+          </span>
+        )}
+      </div>
+
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+        {shuffled.map((line) => {
+          const isUsed = solvedIds.includes(line.id);
+          const isWiggling = hintId === line.id;
+          return (
+            <div
+              key={line.id}
+              className={`rounded-[1.75rem] border-4 flex flex-col overflow-hidden transition-all ${
+                isUsed
+                  ? 'opacity-25 bg-cream border-transparent scale-95'
+                  : isWiggling
+                  ? 'bg-sun/30 border-sun kid-wiggle'
+                  : 'bg-white border-sky/40 shadow-md'
+              }`}
+            >
+              <button
+                type="button"
+                disabled={isUsed}
+                onClick={() => place(line)}
+                aria-label={`Bild ${line.symbol} als nächstes legen`}
+                className="h-32 flex items-center justify-center text-7xl enabled:hover:bg-sky/10 enabled:active:scale-95 transition-all"
+              >
+                {line.symbol}
+              </button>
+              <button
+                type="button"
+                disabled={isUsed}
+                onClick={() => onPlayLine(line)}
+                aria-label="Anhören"
+                className="flex items-center justify-center gap-2 text-base font-extrabold text-ink bg-sky/25 enabled:hover:bg-sky/40 py-3"
+              >
+                <Volume2 className="w-6 h-6" />
+              </button>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+// --- MODUS 3: AUFSAGEN MIT HILFE ---
+function ModeReciteWithHelp({ lines, onPlayLine, onComplete }) {
+  const [revealedIds, setRevealedIds] = useState([]);
+  const [activeLineId, setActiveLineId] = useState(null);
+
+  // Anweisung beim Öffnen vorlesen
+  useEffect(() => {
+    player.playText(MODE_INSTRUCTIONS.recite_help);
+    return undefined;
+  }, []);
+
+  const handleHelpTap = (line) => {
+    if (!revealedIds.includes(line.id)) setRevealedIds((prev) => [...prev, line.id]);
+    onPlayLine(line, {
+      onEnd: () => setActiveLineId((cur) => (cur === line.id ? null : cur))
+    });
+    setActiveLineId(line.id);
+  };
+
+  return (
+    <div className="bg-white rounded-[2rem] p-6 sm:p-8 space-y-7 shadow-sm">
+      <div className="text-center space-y-2">
+        <h2 className="text-2xl sm:text-3xl font-extrabold text-ink">Sag das Gedicht laut auf!</h2>
+        <p className="text-ink/65 font-bold text-lg">Tippe auf ein Bild, wenn du nicht weiterweißt.</p>
+      </div>
+
+      <div className="space-y-4">
+        {lines.map((line, idx) => {
+          const isRevealed = revealedIds.includes(line.id);
+          const isPlaying = activeLineId === line.id;
+          return (
+            <button
+              key={line.id}
+              onClick={() => handleHelpTap(line)}
+              aria-label={`Zeile ${idx + 1} anhören`}
+              className={`w-full flex items-center gap-4 p-4 rounded-[1.75rem] border-4 text-left transition-all active:scale-[0.98] ${
+                isPlaying ? 'bg-sky/30 border-sky kid-wiggle' : 'bg-cream hover:bg-sky/15 border-transparent'
+              }`}
+            >
+              <span className="w-12 h-12 rounded-full bg-white flex items-center justify-center font-extrabold text-xl text-ink shrink-0 shadow-sm">
+                {idx + 1}
+              </span>
+              <span className="text-5xl shrink-0">{line.symbol}</span>
+              <span className="flex-1">
+                {isRevealed ? (
+                  <span className="block text-xl sm:text-2xl font-extrabold text-ink">{line.text}</span>
+                ) : (
+                  <span className="text-lg font-extrabold text-ink/70 flex items-center gap-2">
+                    <Volume2 className="w-7 h-7" /> Hilfe
+                  </span>
+                )}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+
+      <div className="pt-2 text-center">
+        <button
+          onClick={() => onComplete(revealedIds.length === 0 ? 3 : revealedIds.length <= Math.ceil(lines.length / 3) ? 2 : 1)}
+          aria-label="Ich habe es aufgesagt"
+          className="inline-flex items-center gap-3 bg-mint hover:brightness-95 text-ink font-extrabold text-2xl px-10 py-5 rounded-full shadow-md active:scale-95 transition-all"
+        >
+          <Check className="w-8 h-8 stroke-[3]" />
+          <span>Geschafft!</span>
+        </button>
+      </div>
+    </div>
+  );
+}
+
+// --- MODUS 4: WÖRTER-ZAUBER ---
+function maskWord(word, mode) {
+  const { lead, core, trail } = splitWord(word);
+  if (!core) return word;
+  if (mode === 'blank') return `${lead}${'_'.repeat(Math.max(3, Math.min(6, core.length)))}${trail}`;
+  return `${lead}${core.charAt(0)}${'_'.repeat(Math.max(2, Math.min(5, core.length - 1)))}${trail}`;
+}
+
+function ModeFadeOut({ lines, onPlayLine, onComplete }) {
+  const [stage, setStage] = useState(1);
+
+  const renderMaskedLine = (text, lineIdx) =>
+    text
+      .split(/\s+/)
+      .map((word, wIdx) => {
+        if (stage === 1) return word;
+        if (stage === 2) return (wIdx + lineIdx) % 2 === 1 ? maskWord(word, 'blank') : word;
+        return maskWord(word, 'initial');
+      })
+      .join(' ');
+
+  return (
+    <div className="bg-white rounded-[2rem] p-6 sm:p-8 space-y-6 shadow-sm">
+      <div className="flex flex-col sm:flex-row items-center justify-between gap-4 border-b-2 border-cream pb-5">
+        <div className="space-y-1">
+          <span className="text-base font-extrabold text-grape">Stufe {stage} von 3</span>
+          <h2 className="text-2xl sm:text-3xl font-extrabold text-ink">
+            {stage === 1 && 'Lies das Gedicht einmal laut'}
+            {stage === 2 && 'Hokuspokus! Wörter sind weg'}
+            {stage === 3 && 'Meister-Stufe!'}
+          </h2>
+        </div>
+        <div className="flex gap-2">
+          {[1, 2, 3].map((s) => (
+            <button
+              key={s}
+              onClick={() => setStage(s)}
+              aria-label={`Stufe ${s}`}
+              className={`w-14 h-14 rounded-full font-extrabold text-xl ${stage === s ? 'bg-grape text-white' : 'bg-grape/15 text-ink'}`}
+            >
+              {s}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div className="space-y-4 py-1">
+        {lines.map((line, idx) => (
+          <div key={line.id} className="flex items-center gap-4 bg-cream p-4 rounded-[1.75rem]">
+            <span className="text-5xl shrink-0">{line.symbol}</span>
+            <p className="flex-1 text-xl sm:text-2xl font-extrabold text-ink tracking-wide leading-snug">{renderMaskedLine(line.text, idx)}</p>
+            <button
+              type="button"
+              onClick={() => onPlayLine(line)}
+              aria-label="Zeile anhören"
+              className="w-14 h-14 rounded-full bg-white border-2 border-grape/30 flex items-center justify-center shrink-0 hover:bg-grape/15 active:scale-90"
+            >
+              <Volume2 className="w-7 h-7 text-ink" />
+            </button>
+          </div>
+        ))}
+      </div>
+
+      <div className="text-center pt-2">
+        <button
+          onClick={() => (stage < 3 ? setStage((s) => s + 1) : onComplete(3))}
+          aria-label={stage < 3 ? 'Mehr Wörter wegzaubern' : 'Fertig'}
+          className="inline-flex items-center gap-3 bg-grape hover:brightness-95 text-white font-extrabold text-xl px-9 py-5 rounded-full shadow-md active:scale-95 transition-all"
+        >
+          <Sparkles className="w-7 h-7" />
+          <span>{stage < 3 ? 'Mehr weg!' : 'Super!'}</span>
+        </button>
+      </div>
+    </div>
+  );
+}
+
+// --- MODUS 5: LÜCKENTEXT ---
+function buildClozeOptions(lines, currentIdx, target) {
+  const t = target.toLowerCase();
+  const pool = [];
+  const add = (w) => {
+    if (w && w.toLowerCase() !== t && !pool.some((p) => p.toLowerCase() === w.toLowerCase())) pool.push(w);
+  };
+  shuffle(lines.filter((_, i) => i !== currentIdx).map((l) => splitLastWord(l.text).target)).forEach(add);
+  if (pool.length < 2) {
+    shuffle(
+      lines.flatMap((l) => l.text.split(/\s+/)).map((w) => splitWord(w).core).filter((w) => w.length > 2)
+    ).forEach(add);
+  }
+  if (pool.length < 2) shuffle(FALLBACK_WORDS).forEach(add);
+  return shuffle([target, ...pool.slice(0, 2)]);
+}
+
+function ModeClozeTest({ lines, onPlayLine, onComplete }) {
+  const clozeLines = useMemo(() => lines.filter((l) => splitLastWord(l.text).target), [lines]);
+  const [lineIndex, setLineIndex] = useState(0);
+  const [shake, setShake] = useState(null);
+  const [solved, setSolved] = useState(false);
+  const mistakesRef = useRef(0);
+  const later = useSafeTimeout();
+
+  const currentLine = clozeLines[lineIndex];
+  const parts = useMemo(() => (currentLine ? splitLastWord(currentLine.text) : null), [currentLine]);
+  const options = useMemo(
+    () => (parts ? buildClozeOptions(clozeLines, lineIndex, parts.target) : []),
+    [clozeLines, lineIndex, parts]
+  );
+
+  useEffect(() => {
+    if (clozeLines.length === 0) onComplete(3);
+  }, [clozeLines.length, onComplete]);
+
+  if (!currentLine) return null;
+
+  const handleChoice = (word) => {
+    if (solved) return;
+    if (word === parts.target) {
+      setSolved(true);
+      onPlayLine(currentLine);
+      later(() => {
+        if (lineIndex + 1 < clozeLines.length) {
+          setLineIndex((i) => i + 1);
+          setSolved(false);
+        } else {
+          onComplete(calcStars(mistakesRef.current, clozeLines.length));
+        }
+      }, 1300);
+    } else {
+      mistakesRef.current += 1;
+      setShake(word);
+      later(() => setShake((cur) => (cur === word ? null : cur)), 700);
+    }
+  };
+
+  return (
+    <div className="bg-white rounded-[2rem] p-6 sm:p-8 text-center space-y-6 shadow-sm">
+      <span className="inline-block text-base font-extrabold text-ink bg-coral/25 px-4 py-1 rounded-full">
+        {lineIndex + 1} / {clozeLines.length}
+      </span>
+
+      <div className="text-7xl kid-hop">{currentLine.symbol}</div>
+
+      <div className="bg-cream rounded-[1.75rem] p-6 sm:p-8">
+        <p className="text-2xl sm:text-3xl font-extrabold text-ink leading-relaxed">
+          {parts.prefix} {parts.lead}
+          <span
+            className={`inline-block min-w-[120px] border-b-8 border-dashed px-2 rounded-lg ${
+              solved ? 'border-mint text-ink bg-mint/25' : 'border-coral text-coral'
+            }`}
+          >
+            {solved ? parts.target : '?'}
+          </span>
+          {parts.suffix}
+        </p>
+      </div>
+
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-2">
+        {options.map((opt) => (
+          <button
+            key={opt}
+            onClick={() => handleChoice(opt)}
+            disabled={solved}
+            className={`py-5 px-6 rounded-full border-4 text-2xl font-extrabold transition-all active:scale-95 ${
+              solved && opt === parts.target
+                ? 'bg-mint border-mint text-ink kid-pop-in'
+                : shake === opt
+                ? 'bg-sun/40 border-sun kid-wiggle'
+                : 'bg-white hover:bg-coral/15 border-ink/10 hover:border-coral'
+            }`}
+          >
+            {opt}
+          </button>
+        ))}
+      </div>
+
+      <button
+        type="button"
+        onClick={() => {
+          const prev = clozeLines[lineIndex - 1];
+          onPlayLine(prev || currentLine);
+        }}
+        aria-label={lineIndex > 0 ? 'Tipp: Vorherige Zeile anhören' : 'Tipp: Zeile anhören'}
+        className="inline-flex items-center gap-2 text-lg font-extrabold text-ink bg-sky/25 hover:bg-sky/40 px-6 py-3 rounded-full"
+      >
+        <Lightbulb className="w-6 h-6" />
+        {lineIndex > 0 ? 'Vorherige Zeile (Reim!)' : 'Zeile anhören'}
+      </button>
+    </div>
+  );
+}
+
+// --- MODUS 6: ZEILEN SORTIEREN ---
+function ModeSortLines({ stanzas, onPlayLine, onComplete }) {
+  const [stanzaIdx, setStanzaIdx] = useState(0);
+  const mistakesRef = useRef(0);
+  const totalLines = useMemo(() => stanzas.reduce((n, s) => n + s.lines.length, 0), [stanzas]);
+
+  const handleSolved = () => {
+    if (stanzaIdx + 1 < stanzas.length) setStanzaIdx((i) => i + 1);
+    else onComplete(calcStars(mistakesRef.current, totalLines));
+  };
+
+  return (
+    <SortStanza
+      key={stanzas[stanzaIdx].id}
+      stanza={stanzas[stanzaIdx]}
+      stanzaIndex={stanzaIdx}
+      stanzaCount={stanzas.length}
+      onPlayLine={onPlayLine}
+      onMistake={() => {
+        mistakesRef.current += 1;
+      }}
+      onSolved={handleSolved}
+    />
+  );
+}
+
+function SortStanza({ stanza, stanzaIndex, stanzaCount, onPlayLine, onMistake, onSolved }) {
+  const targetLines = stanza.lines;
+  const [pool] = useState(() => shuffleDifferent(targetLines));
+  const [picked, setPicked] = useState([]);
+  const [hintId, setHintId] = useState(null);
+  const later = useSafeTimeout();
+
+  const handlePick = (line) => {
+    if (picked.length === targetLines.length) return;
+    const expected = targetLines[picked.length];
+    if (line.id === expected.id) {
+      const next = [...picked, line];
+      setPicked(next);
+      onPlayLine(line);
+      if (next.length === targetLines.length) later(onSolved, 1400);
+    } else {
+      onMistake();
+      setHintId(line.id);
+      later(() => setHintId((cur) => (cur === line.id ? null : cur)), 700);
+    }
+  };
+
+  return (
+    <div className="bg-white rounded-[2rem] p-6 sm:p-8 space-y-6 shadow-sm">
+      <div className="text-center space-y-1">
+        <span className="inline-block text-base font-extrabold text-ink bg-sky/25 px-4 py-1 rounded-full">
+          {stanzaIndex + 1} / {stanzaCount}
+        </span>
+        <h2 className="text-2xl sm:text-3xl font-extrabold text-ink">Bringe die Zeilen in Ordnung!</h2>
+      </div>
+
+      <div className="space-y-2 bg-cream rounded-[1.75rem] p-4 min-h-[110px]">
+        {picked.length === 0 && (
+          <p className="text-center text-ink/45 font-extrabold text-lg py-5">Tippe zuerst auf die Zeile, die beginnt</p>
+        )}
+        {picked.map((line, i) => (
+          <div key={line.id} className="flex items-center gap-3 bg-white border-2 border-sky/40 px-4 py-3 rounded-2xl kid-pop-in">
+            <span className="font-extrabold text-xl text-ink">{i + 1}.</span>
+            <span className="text-3xl">{line.symbol}</span>
+            <span className="font-bold text-ink text-xl">{line.text}</span>
+          </div>
+        ))}
+      </div>
+
+      <div className="space-y-3">
+        {pool
+          .filter((l) => !picked.some((p) => p.id === l.id))
+          .map((line) => (
+            <button
+              key={line.id}
+              onClick={() => handlePick(line)}
+              className={`w-full flex items-center gap-4 p-4 rounded-[1.75rem] border-4 text-left transition-all active:scale-[0.98] ${
+                hintId === line.id ? 'bg-sun/40 border-sun kid-wiggle' : 'bg-white hover:bg-sky/15 border-ink/10 hover:border-sky'
+              }`}
+            >
+              <span className="text-5xl">{line.symbol}</span>
+              <span className="font-extrabold text-ink text-xl">{line.text}</span>
+            </button>
+          ))}
+      </div>
+    </div>
+  );
+}
+
+// ============================================================================
+// 4. BELOHNUNGS-MODAL
+// ============================================================================
+function CelebrationModal({ data, onClose }) {
+  return (
+    <div className="fixed inset-0 z-50 bg-ink/50 flex items-center justify-center p-4 overflow-hidden" role="dialog" aria-modal="true">
+      {/* Glitzer beim Erfolg */}
+      {[...Array(12)].map((_, i) => (
+        <span
+          key={i}
+          aria-hidden="true"
+          className="kid-glitter text-3xl"
+          style={{
+            left: `${8 + ((i * 7.3) % 84)}%`,
+            top: `${15 + ((i * 11.7) % 60)}%`,
+            animationDelay: `${(i % 6) * 110}ms`
+          }}
+        >
+          {['✨', '⭐', '🎉', '🌟'][i % 4]}
+        </span>
+      ))}
+      <div className="relative bg-white rounded-[2.5rem] max-w-md w-full p-8 text-center space-y-6 shadow-2xl kid-pop-in">
+        <p className="text-lg font-extrabold text-ink/60">Dieser Durchlauf</p>
+        <div className="flex justify-center gap-3 text-7xl" aria-label={`${data.earned} Sterne in diesem Durchlauf`}>
+          {[0, 1, 2].map((i) => (
+            <span
+              key={i}
+              className={i < data.earned ? 'kid-hop inline-block' : 'opacity-20 grayscale'}
+              style={{ animationDelay: `${i * 150}ms` }}
+            >
+              ⭐
+            </span>
+          ))}
+        </div>
+
+        <div className="space-y-2">
+          <h2 className="text-4xl font-extrabold text-ink">
+            {data.earned === 3 ? 'Super!' : data.earned === 2 ? 'Toll!' : 'Gut gemacht!'}
+          </h2>
+          <p className="text-ink/75 font-bold text-lg">„{data.modeTitle}“ geschafft</p>
+        </div>
+
+        <div className="bg-cream rounded-3xl px-5 py-4 space-y-1">
+          <p className="text-base font-extrabold text-ink/65">Dein Bestwert für diese Übung</p>
+          <p className="flex justify-center items-center gap-2 text-2xl font-extrabold text-ink">
+            <Star className="w-7 h-7 fill-sun text-sun" /> {data.best} von 3
+            {data.gained > 0 && <span className="bg-mint text-ink text-base px-3 py-0.5 rounded-full">neu +{data.gained}</span>}
+          </p>
+        </div>
+
+        {data.sticker && (
+          <div className="bg-sun/25 rounded-3xl p-4 space-y-1 kid-pop-in">
+            <span className="text-base font-extrabold text-ink">Neuer Sticker!</span>
+            <div className="text-7xl py-1 kid-hop">{data.sticker}</div>
+          </div>
+        )}
+
+        <button
+          onClick={onClose}
+          autoFocus
+          aria-label="Weiter spielen"
+          className="w-full bg-mint hover:brightness-95 text-ink font-extrabold text-2xl py-5 rounded-full shadow-md active:scale-95 transition-all"
+        >
+          Weiter! 🎉
+        </button>
+      </div>
+    </div>
+  );
+}
+
+// ============================================================================
+// 5. ELTERN-SPERRE
+// ============================================================================
+// Eltern-PIN: beim ersten Öffnen festlegen (zweimal eingeben), danach bei jedem Öffnen abfragen.
+// Ohne Wartezeit bei Fehlversuchen, wie gewünscht.
+function ParentGate({ onSuccess, onCancel }) {
+  const [pinRecord, setPinRecord] = useState(() => loadJSON(STORAGE_PIN, null));
+  const isSetup = !pinRecord || !pinRecord.hash;
+  const [first, setFirst] = useState('');
+  const [second, setSecond] = useState('');
+  const [message, setMessage] = useState(null);
+  const [busy, setBusy] = useState(false);
+
+  const handleSetup = async (e) => {
+    e.preventDefault();
+    if (!isValidPin(first)) {
+      setMessage(`Bitte genau ${PIN_LENGTH} Ziffern eingeben.`);
+      return;
+    }
+    if (first !== second) {
+      setMessage('Die beiden PINs stimmen nicht überein. Bitte noch einmal eingeben.');
+      setSecond('');
+      return;
+    }
+    setBusy(true);
+    const record = await createPinRecord(first);
+    saveJSON(STORAGE_PIN, record);
+    setPinRecord(record);
+    setBusy(false);
+    onSuccess();
+  };
+
+  const handleLogin = async (e) => {
+    e.preventDefault();
+    if (!isValidPin(first)) {
+      setMessage(`Bitte genau ${PIN_LENGTH} Ziffern eingeben.`);
+      return;
+    }
+    setBusy(true);
+    const ok = await verifyPin(first, pinRecord);
+    setBusy(false);
+    if (ok) {
+      onSuccess();
+      return;
+    }
+    setFirst('');
+    setMessage('Die PIN stimmt leider nicht. Bitte versuche es noch einmal.');
+  };
+
+  const pinInput = (value, setValue, label) => (
+    <input
+      type="password"
+      inputMode="numeric"
+      autoComplete="off"
+      maxLength={PIN_LENGTH}
+      value={value}
+      onChange={(e) => {
+        setValue(e.target.value.replace(/\D/g, '').slice(0, PIN_LENGTH));
+        setMessage(null);
+      }}
+      placeholder={label}
+      aria-label={label}
+      className="w-full text-center text-3xl font-bold tracking-[0.5em] placeholder:tracking-normal placeholder:text-lg border-2 border-ink/15 focus:border-sun rounded-[1.5rem] py-3 px-4 outline-none"
+    />
+  );
+
+  return (
+    <div className="max-w-md mx-auto bg-white border-2 border-ink/15 rounded-[2rem] p-6 sm:p-8 shadow-sm space-y-6 text-center">
+      <div className="w-16 h-16 mx-auto rounded-[1.5rem] bg-cream flex items-center justify-center">
+        <Lock className="w-8 h-8 text-ink" />
+      </div>
+
+      {isSetup ? (
+        <form onSubmit={handleSetup} className="space-y-4">
+          <div className="space-y-1">
+            <h1 className="text-2xl font-extrabold text-ink">Eltern-PIN festlegen</h1>
+            <p className="text-ink/70 text-sm">
+              Lege eine {PIN_LENGTH}-stellige PIN fest. Sie schützt den Elternbereich vor dem Kind. Merke sie dir gut: Ohne PIN lässt sich der
+              Elternbereich nur öffnen, wenn alle Daten auf diesem Gerät gelöscht werden.
+            </p>
+          </div>
+          {pinInput(first, setFirst, 'Neue PIN')}
+          {pinInput(second, setSecond, 'PIN wiederholen')}
+          {message && <p role="alert" className="text-sm font-semibold text-ink">{message}</p>}
+          <div className="flex gap-3 pt-2">
+            <button type="button" onClick={onCancel} className="flex-1 py-3.5 rounded-[1.5rem] bg-cream hover:bg-sun/25 font-bold text-ink">
+              Abbrechen
+            </button>
+            <button
+              type="submit"
+              disabled={busy}
+              className="flex-1 py-3.5 rounded-[1.5rem] bg-ink hover:brightness-110 disabled:opacity-50 font-bold text-white"
+            >
+              PIN speichern
+            </button>
+          </div>
+        </form>
+      ) : (
+        <form onSubmit={handleLogin} className="space-y-4">
+          <div className="space-y-1">
+            <h1 className="text-2xl font-extrabold text-ink">Elternbereich</h1>
+            <p className="text-ink/70 text-sm">Bitte gib die Eltern-PIN ein:</p>
+          </div>
+          {pinInput(first, setFirst, 'PIN')}
+          {message && <p role="alert" className="text-sm font-semibold text-ink">{message}</p>}
+          <div className="flex gap-3 pt-2">
+            <button type="button" onClick={onCancel} className="flex-1 py-3.5 rounded-[1.5rem] bg-cream hover:bg-sun/25 font-bold text-ink">
+              Abbrechen
+            </button>
+            <button
+              type="submit"
+              disabled={busy}
+              className="flex-1 py-3.5 rounded-[1.5rem] bg-ink hover:brightness-110 disabled:opacity-50 font-bold text-white"
+            >
+              Öffnen
+            </button>
+          </div>
+        </form>
+      )}
+    </div>
+  );
+}
+
+// ============================================================================
+// 6. ELTERN-DASHBOARD
+// ============================================================================
+function VoiceStatusNotice() {
+  const status = useVoiceStatus();
+  const texts = {
+    online:
+      'Auf diesem Gerät gibt es für Deutsch nur eine Online-Systemstimme. Dabei kann der Gedichttext an den Browser-Anbieter übertragen werden. Mit einer eigenen Aufnahme bleibt alles lokal.',
+    'no-german':
+      'Keine deutsche Systemstimme gefunden. Bitte das Gedicht selbst einsprechen oder in den Geräteeinstellungen eine deutsche Stimme installieren.',
+    none: 'Dieser Browser hat keine Sprachausgabe. Bitte das Gedicht selbst einsprechen.'
+  };
+  if (!texts[status]) return null;
+  return (
+    <div className="bg-sun/25 border border-sun rounded-[2rem] p-5 flex items-start gap-3 text-sm text-ink">
+      <AlertTriangle className="w-6 h-6 text-ink shrink-0 mt-0.5" />
+      <p className="leading-relaxed">{texts[status]}</p>
+    </div>
+  );
+}
+
+function ParentDashboard({
+  poems,
+  guidedOrderOnly,
+  onToggleGuidedOrder,
+  readingLevel,
+  onChangeReadingLevel,
+  onResetAll,
+  onCreateNew,
+  onEditPoem,
+  onDeletePoem,
+  onQuickInsertSample
+}) {
+  const [confirmDeleteId, setConfirmDeleteId] = useState(null);
+  const [confirmResetAll, setConfirmResetAll] = useState(false);
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-white border border-ink/15 rounded-[2rem] p-6">
+        <div>
+          <div className="flex items-center gap-2 text-ink font-bold text-sm">
+            <Unlock className="w-4 h-4" /> Elternbereich entsperrt
+          </div>
+          <h1 className="text-2xl font-extrabold text-ink mt-0.5">Gedichte & Tonspuren verwalten</h1>
+        </div>
+        <div className="flex flex-wrap gap-2.5">
+          <button onClick={onQuickInsertSample} className="flex items-center gap-2 bg-sun/25 hover:bg-sun/35 text-ink font-bold px-4 py-3 rounded-[1.5rem] text-sm">
+            <Sparkles className="w-4 h-4" />
+            <span>Demo-Gedicht einfügen</span>
+          </button>
+          <button onClick={onCreateNew} className="flex items-center gap-2 bg-mint hover:brightness-95 text-ink font-bold px-5 py-3 rounded-[1.5rem] text-sm">
+            <Plus className="w-5 h-5" />
+            <span>Neues Gedicht</span>
+          </button>
+        </div>
+      </div>
+
+      <VoiceStatusNotice />
+
+      <div className="bg-white border border-ink/15 rounded-[2rem] p-5 flex items-center justify-between gap-4">
+        <div>
+          <h2 className="font-extrabold text-ink">Empfohlene Lern-Reihenfolge vorgeben</h2>
+          <p className="text-sm text-ink/70 mt-0.5">
+            Wenn aktiv, schaltet das Kind die Modi Schritt für Schritt frei (Hören → Puzzle → Aufsagen → Lesen).
+          </p>
+        </div>
+        <button
+          role="switch"
+          aria-checked={guidedOrderOnly}
+          aria-label="Lern-Reihenfolge vorgeben"
+          onClick={() => onToggleGuidedOrder(!guidedOrderOnly)}
+          className={`w-14 h-8 rounded-full p-1 transition-colors shrink-0 ${guidedOrderOnly ? 'bg-mint' : 'bg-cream'}`}
+        >
+          <div className={`w-6 h-6 rounded-full bg-white shadow transition-transform ${guidedOrderOnly ? 'translate-x-6' : 'translate-x-0'}`} />
+        </button>
+      </div>
+
+      <div className="bg-white border border-ink/15 rounded-[2rem] p-5 space-y-3">
+        <div>
+          <h2 className="font-extrabold text-ink">Lesestufe des Kindes</h2>
+          <p className="text-sm text-ink/70 mt-0.5">
+            Der Kinderbereich zeigt nur die Übungen, die zur Lesestufe passen.
+          </p>
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2" role="radiogroup" aria-label="Lesestufe">
+          {[
+            { id: 'non_reader', label: 'Liest noch nicht', hint: 'Bilder, Hören, Sprechen' },
+            { id: 'reader', label: 'Liest schon', hint: 'Wörter, Lücken, Zeilen' }
+          ].map((opt) => {
+            const selected = readingLevel === opt.id;
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                role="radio"
+                aria-checked={selected}
+                onClick={() => onChangeReadingLevel(opt.id)}
+                className={`text-left rounded-[1.5rem] border-2 px-4 py-3 transition-all ${
+                  selected ? 'bg-mint/25 border-mint' : 'bg-white border-ink/15 hover:border-ink/15'
+                }`}
+              >
+                <span className="block font-extrabold text-ink">{opt.label}</span>
+                <span className="block text-xs font-semibold text-ink/70">{opt.hint}</span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      <div className="space-y-3">
+        <h2 className="text-lg font-extrabold text-ink px-1">Gespeicherte Gedichte ({poems.length})</h2>
+
+        {poems.length === 0 ? (
+          <div className="bg-white border border-ink/15 rounded-[2rem] p-8 text-center text-ink/70 space-y-2">
+            <p className="font-bold text-ink">Noch keine Gedichte angelegt.</p>
+            <p className="text-sm">
+              Tippe oben auf <strong>„Neues Gedicht“</strong>, um Text und Tonspur einzutragen.
+            </p>
+          </div>
+        ) : (
+          poems.map((poem) => {
+            const hasFullAudio = Boolean(poem.fullAudioKey);
+            const hasLineAudio = poem.stanzas.some((s) => s.lines.some((l) => Boolean(l.audioKey)));
+            const isConfirming = confirmDeleteId === poem.id;
+            return (
+              <div key={poem.id} className="bg-white border border-ink/15 rounded-[2rem] p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div className="space-y-1">
+                  <div className="flex items-center gap-2">
+                    <span className="text-2xl">{poem.stanzas?.[0]?.lines?.[0]?.symbol || '📜'}</span>
+                    <h3 className="text-lg font-extrabold text-ink">{poem.title}</h3>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs font-semibold text-ink/70">
+                    <span>Fortschritt: {poem.progress || 0}%</span>
+                    <span>•</span>
+                    <span>{poem.stars || 0} Sterne</span>
+                    {poem.dueDate && (
+                      <>
+                        <span>•</span>
+                        <span className="flex items-center gap-1 text-ink">
+                          <Calendar className="w-3.5 h-3.5" /> Vortrag: {formatDate(poem.dueDate)}
+                        </span>
+                      </>
+                    )}
+                    <span>•</span>
+                    <span className={hasFullAudio || hasLineAudio ? 'text-ink' : 'text-ink/70'}>
+                      {hasFullAudio
+                        ? `🎙️ Gesamt-Tonspur (${formatSeconds(poem.fullAudioDuration || 0)})${hasLineAudio ? ' + Zeilen' : ''}`
+                        : hasLineAudio
+                        ? '🎙️ Zeilen-Aufnahmen aktiv'
+                        : '🔊 Systemstimme aktiv'}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2 self-end sm:self-center">
+                  {isConfirming ? (
+                    <>
+                      <span className="text-sm font-bold text-ink">Wirklich löschen?</span>
+                      <button
+                        onClick={() => {
+                          setConfirmDeleteId(null);
+                          onDeletePoem(poem.id);
+                        }}
+                        className="px-4 py-2.5 rounded-xl bg-coral hover:bg-rose-700 text-white font-bold text-sm"
+                      >
+                        Ja, löschen
+                      </button>
+                      <button onClick={() => setConfirmDeleteId(null)} className="px-4 py-2.5 rounded-xl bg-cream hover:bg-sun/25 font-bold text-ink text-sm">
+                        Nein
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      <button
+                        onClick={() => onEditPoem(poem.id)}
+                        className="flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-cream hover:bg-sun/25 font-bold text-ink text-sm"
+                      >
+                        <Edit3 className="w-4 h-4" />
+                        <span>Bearbeiten</span>
+                      </button>
+                      <button
+                        onClick={() => setConfirmDeleteId(poem.id)}
+                        className="p-2.5 rounded-xl bg-coral/20 hover:bg-coral/20 text-ink"
+                        aria-label={`${poem.title} löschen`}
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
+            );
+          })
+        )}
+      </div>
+
+      <div className="bg-white border border-coral rounded-[2rem] p-5 space-y-3 text-sm text-ink">
+        <p className="font-extrabold text-ink">PIN vergessen?</p>
+        <p className="leading-relaxed">
+          Die PIN lässt sich nicht wiederherstellen. Der einzige Weg ist, alle Daten auf diesem Gerät zu löschen. Dabei gehen
+          Gedichte, Aufnahmen, Sterne und die PIN verloren.
+        </p>
+        {confirmResetAll ? (
+          <div className="bg-coral/20 border border-coral rounded-[1.5rem] p-4 space-y-3">
+            <p className="font-bold text-ink">Wirklich alle Daten auf diesem Gerät löschen? Das kann nicht rückgängig gemacht werden.</p>
+            <div className="flex flex-wrap gap-2.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setConfirmResetAll(false);
+                  onResetAll();
+                }}
+                className="px-4 py-2.5 rounded-xl bg-coral hover:bg-rose-700 text-white font-bold"
+              >
+                Ja, alles löschen
+              </button>
+              <button
+                type="button"
+                onClick={() => setConfirmResetAll(false)}
+                className="px-4 py-2.5 rounded-xl bg-cream hover:bg-sun/25 font-bold text-ink"
+              >
+                Abbrechen
+              </button>
+            </div>
+          </div>
+        ) : (
+          <button
+            type="button"
+            onClick={() => setConfirmResetAll(true)}
+            className="px-4 py-2.5 rounded-xl bg-coral/20 hover:bg-coral/20 border border-coral text-ink font-bold"
+          >
+            Alle Daten löschen und PIN zurücksetzen…
+          </button>
+        )}
+      </div>
+
+      <div className="bg-mint/25 border border-mint rounded-[2rem] p-5 flex items-start gap-3 text-sm text-ink">
+        <ShieldCheck className="w-6 h-6 text-ink shrink-0 mt-0.5" />
+        <div className="space-y-1">
+          <p className="font-extrabold">Datenschutz</p>
+          <p className="leading-relaxed opacity-90">
+            Gedichte, Fortschritt und eure Aufnahmen werden nur lokal auf diesem Gerät gespeichert (IndexedDB / LocalStorage). Für die
+            Systemstimme wird, wenn vorhanden, eine Offline-Stimme des Geräts verwendet.
+          </p>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ============================================================================
+// 7. GEDICHT-EDITOR
+// ============================================================================
+function ParentPoemEditor({ existingPoem, onSave, onCancel }) {
+  const [title, setTitle] = useState(existingPoem?.title || '');
+  const [rawText, setRawText] = useState(existingPoem?.rawText || '');
+  const [dueDate, setDueDate] = useState(existingPoem?.dueDate || '');
+  const [stanzas, setStanzas] = useState(() =>
+    (existingPoem?.stanzas || []).map((s) => ({
+      ...s,
+      lines: s.lines.map((l) => ({ ...l, anchorText: l.anchorText || l.text }))
+    }))
+  );
+  const [fullAudioKey, setFullAudioKey] = useState(existingPoem?.fullAudioKey || null);
+  const [fullAudioDuration, setFullAudioDuration] = useState(existingPoem?.fullAudioDuration || 0);
+  const [symbolPickerLineId, setSymbolPickerLineId] = useState(null);
+  const [micError, setMicError] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [playingId, setPlayingId] = useState(null); // 'full' | Zeilen-ID
+
+  const recorder = useRecorder();
+  const isRecordingFull = recorder.target === 'full';
+
+  const originalKeysRef = useRef(new Set(collectAudioKeys(existingPoem)));
+  const createdKeysRef = useRef(new Set());
+  const committedRef = useRef(false);
+
+  useEffect(
+    () => () => {
+      player.stop();
+      if (!committedRef.current) {
+        const discard = [...createdKeysRef.current].filter((k) => !originalKeysRef.current.has(k));
+        deleteAudioFromDB(discard);
+      }
+    },
+    []
+  );
+
+  const handleTextChange = (newText) => {
+    setRawText(newText);
+    setStanzas((prev) => parsePoemText(newText, prev.flatMap((s) => s.lines)));
+  };
+
+  const handleLoadSample = () => {
+    setTitle(SAMPLE_POEM.title);
+    setDueDate(daysFromNow(7));
+    setRawText(SAMPLE_POEM.rawText);
+    setStanzas((prev) => parsePoemText(SAMPLE_POEM.rawText, prev.flatMap((s) => s.lines), SAMPLE_POEM.symbols));
+  };
+
+  const togglePreview = (id, startFn) => {
+    if (playingId === id) {
+      player.stop();
+      return;
+    }
+    startFn({ onEnd: () => setPlayingId((cur) => (cur === id ? null : cur)) });
+    setPlayingId(id);
+  };
+
+  const handleStartRecording = async (target) => {
+    setMicError(null);
+    player.stop();
+    const err = await recorder.start(target);
+    if (err) setMicError(err);
+  };
+
+  const handleStopRecording = async () => {
+    setBusy(true);
+    try {
+      const res = await recorder.stop();
+      if (!res) {
+        setMicError('Die Aufnahme war leer oder zu kurz. Bitte noch einmal versuchen.');
+        return;
+      }
+      const key = makeId(res.target === 'full' ? 'full-audio' : 'line-audio');
+      const ok = await saveAudioToDB(key, res.blob);
+      if (!ok) {
+        setMicError('Die Aufnahme konnte in diesem Browser/Speicher nicht abgelegt werden.');
+        return;
+      }
+      createdKeysRef.current.add(key);
+      if (res.target === 'full') {
+        setFullAudioKey(key);
+        setFullAudioDuration(res.duration);
+      } else {
+        setStanzas((prev) =>
+          prev.map((s) => ({
+            ...s,
+            lines: s.lines.map((l) => (l.id === res.target ? { ...l, audioKey: key, anchorText: l.text } : l))
+          }))
+        );
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const removeFullRecording = () => {
+    player.stop();
+    setFullAudioKey(null);
+    setFullAudioDuration(0);
+  };
+
+  const removeLineRecording = (lineId) => {
+    player.stop();
+    setStanzas((prev) =>
+      prev.map((s) => ({
+        ...s,
+        lines: s.lines.map((l) => (l.id === lineId ? { ...l, audioKey: null, anchorText: l.text } : l))
+      }))
+    );
+  };
+
+  const updateLineSymbol = (lineId, symbol) => {
+    setStanzas((prev) =>
+      prev.map((s) => ({ ...s, lines: s.lines.map((l) => (l.id === lineId ? { ...l, symbol } : l)) }))
+    );
+    setSymbolPickerLineId(null);
+  };
+
+  const canSave = Boolean(title.trim()) && stanzas.length > 0 && !recorder.isRecording && !busy;
+
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    if (!canSave) return;
+    setBusy(true);
+    player.stop();
+    const referenced = new Set(
+      [fullAudioKey, ...stanzas.flatMap((s) => s.lines.map((l) => l.audioKey))].filter(Boolean)
+    );
+    const obsolete = [...originalKeysRef.current, ...createdKeysRef.current].filter((k) => !referenced.has(k));
+    await deleteAudioFromDB(obsolete);
+    committedRef.current = true;
+    onSave({
+      title: title.trim(),
+      rawText,
+      dueDate,
+      fullAudioKey,
+      fullAudioDuration: fullAudioKey ? fullAudioDuration : 0,
+      stanzas
+    });
+  };
+
+  const recordingBlocked = (target) => busy || (recorder.isRecording && recorder.target !== target);
+
+  return (
+    <form onSubmit={handleSubmit} className="space-y-6">
+      {/* SCHRITT 1 */}
+      <div className="bg-white border-2 border-ink/15 rounded-[2rem] p-6 space-y-5">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-4">
+          <div className="flex items-center gap-3">
+            <span className="w-8 h-8 rounded-full bg-sun text-ink font-extrabold flex items-center justify-center text-sm">1</span>
+            <h1 className="text-xl sm:text-2xl font-extrabold text-ink">
+              {existingPoem ? 'Gedicht bearbeiten' : 'Text & Titel eintragen'}
+            </h1>
+          </div>
+          {!existingPoem && (
+            <button
+              type="button"
+              onClick={handleLoadSample}
+              className="text-sm font-bold bg-sun/25 hover:bg-sun/35 text-ink px-3.5 py-2 rounded-xl flex items-center gap-1.5"
+            >
+              <Sparkles className="w-4 h-4" /> Beispiel-Text einfügen
+            </button>
+          )}
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <div className="sm:col-span-2 space-y-1.5">
+            <label htmlFor="poem-title" className="text-sm font-bold text-ink">Titel des Gedichts *</label>
+            <input
+              id="poem-title"
+              type="text"
+              required
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              placeholder="z. B. Der Herbst steht auf der Leiter"
+              className="w-full border-2 border-ink/15 focus:border-sun rounded-[1.5rem] px-4 py-3 font-semibold outline-none"
+            />
+          </div>
+          <div className="space-y-1.5">
+            <label htmlFor="poem-due" className="text-sm font-bold text-ink">Vortragstermin (optional)</label>
+            <input
+              id="poem-due"
+              type="date"
+              value={dueDate}
+              onChange={(e) => setDueDate(e.target.value)}
+              className="w-full border-2 border-ink/15 focus:border-sun rounded-[1.5rem] px-4 py-3 font-semibold outline-none"
+            />
+          </div>
+        </div>
+
+        <div className="space-y-1.5">
+          <div className="flex flex-wrap items-center justify-between gap-1">
+            <label htmlFor="poem-text" className="text-sm font-bold text-ink">Gedicht-Text eingeben oder einfügen *</label>
+            <span className="text-xs text-ink/70 font-medium">Zeilenumbruch = Vers • Leerzeile = neue Strophe</span>
+          </div>
+          <textarea
+            id="poem-text"
+            required
+            rows={6}
+            value={rawText}
+            onChange={(e) => handleTextChange(e.target.value)}
+            placeholder={`Der Wind weht buntes Laub herab,\nder kleine Igel trippelt trab.\n\nEr sucht sich Blätter weich und dicht...`}
+            className="w-full border-2 border-ink/15 focus:border-sun rounded-[1.5rem] p-4 font-medium leading-relaxed outline-none"
+          />
+        </div>
+      </div>
+
+      {/* SCHRITT 2 */}
+      <div className="bg-gradient-to-br from-rose-50 via-amber-50/60 to-orange-50 border-2 border-coral rounded-[2rem] p-6 space-y-4">
+        <div className="flex items-center gap-3">
+          <span className="w-8 h-8 rounded-full bg-coral text-white font-extrabold flex items-center justify-center text-sm shrink-0">2</span>
+          <div>
+            <h2 className="text-xl font-extrabold text-ink">Tonspur der Eltern (Gesamtaufnahme)</h2>
+            <p className="text-sm text-ink/70 mt-0.5">
+              Sprich das ganze Gedicht in einem Stück ein – besonders schön für Nicht-Leser. Ohne Aufnahme liest die Systemstimme vor.
+            </p>
+          </div>
+        </div>
+
+        {micError && (
+          <div role="alert" className="bg-white border border-sun text-ink text-sm font-medium p-3.5 rounded-[1.5rem]">
+            {micError}
+          </div>
+        )}
+
+        <div className="bg-white border-2 border-coral/80 rounded-[1.5rem] p-5 flex flex-col sm:flex-row items-center justify-between gap-4">
+          <div className="flex items-center gap-4">
+            <div
+              className={`w-14 h-14 rounded-[1.5rem] flex items-center justify-center shrink-0 transition-all ${
+                isRecordingFull ? 'bg-coral text-ink animate-pulse' : fullAudioKey ? 'bg-mint/25 text-ink' : 'bg-coral/20 text-ink'
+              }`}
+            >
+              {isRecordingFull ? <Radio className="w-7 h-7" /> : <Mic className="w-7 h-7" />}
+            </div>
+            <div aria-live="polite">
+              {isRecordingFull ? (
+                <div className="space-y-1">
+                  <div className="flex items-center gap-2">
+                    <span className="inline-block w-2.5 h-2.5 rounded-full bg-coral animate-ping" />
+                    <span className="font-extrabold text-ink text-lg">Aufnahme läuft: {formatSeconds(recorder.seconds)}</span>
+                  </div>
+                  <div className="flex items-end gap-1 h-4" aria-hidden="true">
+                    {[12, 16, 8, 15, 10, 16, 9, 14, 11, 16, 7, 13].map((h, i) => (
+                      <span key={i} className="w-1.5 bg-coral rounded-full animate-bounce" style={{ height: `${h}px`, animationDelay: `${i * 90}ms` }} />
+                    ))}
+                  </div>
+                </div>
+              ) : busy ? (
+                <span className="font-extrabold text-ink">Aufnahme wird gespeichert…</span>
+              ) : fullAudioKey ? (
+                <div>
+                  <span className="font-extrabold text-ink block">✅ Eltern-Tonspur aufgenommen ({formatSeconds(fullAudioDuration)})</span>
+                  <span className="text-xs text-ink/70 font-medium">Wird beim Speichern übernommen</span>
+                </div>
+              ) : (
+                <div>
+                  <span className="font-extrabold text-ink block">Noch keine eigene Tonspur</span>
+                  <span className="text-xs text-ink/70 font-medium">Aktuell: Systemstimme bzw. Zeilen-Aufnahmen</span>
+                </div>
+              )}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-center gap-2.5 w-full sm:w-auto">
+            {isRecordingFull ? (
+              <button
+                type="button"
+                onClick={handleStopRecording}
+                className="w-full sm:w-auto flex items-center justify-center gap-2 bg-coral hover:bg-rose-700 text-white font-extrabold px-6 py-3.5 rounded-[1.5rem] shadow-md animate-pulse"
+              >
+                <Square className="w-4 h-4 fill-white" />
+                <span>Aufnahme beenden</span>
+              </button>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  disabled={recordingBlocked('full')}
+                  onClick={() => handleStartRecording('full')}
+                  className="flex items-center gap-2 bg-coral hover:bg-rose-700 disabled:opacity-40 text-white font-extrabold px-5 py-3 rounded-[1.5rem] transition-all active:scale-95"
+                >
+                  <Mic className="w-4 h-4" />
+                  <span>{fullAudioKey ? 'Neu einsprechen' : 'Jetzt einsprechen'}</span>
+                </button>
+
+                {(fullAudioKey || stanzas.length > 0) && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => togglePreview('full', (cbs) => player.playPoem({ title, fullAudioKey, stanzas }, cbs))}
+                    className={`flex items-center gap-2 font-bold px-4 py-3 rounded-[1.5rem] border transition-all ${
+                      playingId === 'full' ? 'bg-sun text-ink border-sun' : 'bg-cream hover:bg-sun/25 text-ink border-ink/15'
+                    }`}
+                  >
+                    {playingId === 'full' ? (
+                      <>
+                        <Square className="w-4 h-4 fill-white" />
+                        <span>Stopp</span>
+                      </>
+                    ) : (
+                      <>
+                        <Play className="w-4 h-4 fill-slate-700" />
+                        <span>{fullAudioKey ? 'Anhören' : 'Vorschau anhören'}</span>
+                      </>
+                    )}
+                  </button>
+                )}
+
+                {fullAudioKey && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={removeFullRecording}
+                    className="p-3 rounded-[1.5rem] bg-coral/20 hover:bg-coral/20 text-ink border border-coral"
+                    aria-label="Gesamt-Tonspur entfernen"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                )}
+              </>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* SCHRITT 3 */}
+      {stanzas.length > 0 && (
+        <div className="bg-white border-2 border-ink/15 rounded-[2rem] p-6 space-y-5">
+          <div className="flex items-center gap-3">
+            <span className="w-8 h-8 rounded-full bg-sky-500 text-white font-extrabold flex items-center justify-center text-sm shrink-0">3</span>
+            <div>
+              <h2 className="text-xl font-extrabold text-ink">Bild-Symbole & optionale Zeilen-Aufnahmen</h2>
+              <p className="text-sm text-ink/70">
+                Tippe auf ein Symbol, um es zu ändern. Zeilen-Aufnahmen werden in den Übungen statt der Systemstimme abgespielt.
+              </p>
+            </div>
+          </div>
+
+          <div className="space-y-5">
+            {stanzas.map((stanza, sIdx) => (
+              <div key={stanza.id} className="space-y-2.5 bg-cream p-4 rounded-[1.5rem] border border-ink/15/80">
+                <span className="text-xs font-extrabold uppercase tracking-wider text-ink/70">Strophe {sIdx + 1}</span>
+
+                {stanza.lines.map((line) => {
+                  const isRecordingThis = recorder.target === line.id;
+                  const textChanged = line.audioKey && normalizeText(line.text) !== normalizeText(line.anchorText);
+                  return (
+                    <div key={line.id} className="bg-white border border-ink/15 rounded-[1.5rem] p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <div className="flex items-center gap-3 min-w-0">
+                        <button
+                          type="button"
+                          onClick={() => setSymbolPickerLineId(line.id)}
+                          aria-label={`Symbol für „${line.text}“ ändern`}
+                          className="w-14 h-14 rounded-[1.5rem] bg-sun/25 hover:bg-sun/25 border-2 border-sun flex items-center justify-center text-3xl shrink-0 active:scale-95"
+                        >
+                          {line.symbol}
+                        </button>
+                        <div className="min-w-0">
+                          <span className="font-bold text-ink block">{line.text}</span>
+                          {textChanged && (
+                            <span className="text-xs font-bold text-ink flex items-center gap-1 mt-0.5">
+                              <AlertTriangle className="w-3.5 h-3.5" /> Text wurde geändert – Aufnahme prüfen
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-2 self-end sm:self-center shrink-0">
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => togglePreview(line.id, (cbs) => player.playLine(line, cbs))}
+                          className={`flex items-center gap-1.5 px-3 py-2 rounded-xl font-bold text-xs ${
+                            playingId === line.id ? 'bg-sun text-ink' : 'bg-sky/20 hover:bg-sky/20 text-ink'
+                          }`}
+                        >
+                          {playingId === line.id ? <Square className="w-3.5 h-3.5 fill-white" /> : <Volume2 className="w-4 h-4" />}
+                          <span>{playingId === line.id ? 'Stopp' : 'Hören'}</span>
+                        </button>
+
+                        {isRecordingThis ? (
+                          <button
+                            type="button"
+                            onClick={handleStopRecording}
+                            className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-coral text-white font-bold text-xs animate-pulse"
+                          >
+                            <Square className="w-3.5 h-3.5 fill-white" />
+                            <span>Stopp {formatSeconds(recorder.seconds)}</span>
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={recordingBlocked(line.id)}
+                            onClick={() => handleStartRecording(line.id)}
+                            className={`flex items-center gap-1.5 px-3 py-2 rounded-xl font-bold text-xs disabled:opacity-40 ${
+                              line.audioKey ? 'bg-mint/25 text-ink' : 'bg-cream hover:bg-sun/25 text-ink'
+                            }`}
+                          >
+                            <Mic className="w-4 h-4" />
+                            <span>{line.audioKey ? 'Neu' : 'Einsprechen'}</span>
+                          </button>
+                        )}
+
+                        {line.audioKey && !isRecordingThis && (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => removeLineRecording(line.id)}
+                            aria-label="Zeilen-Aufnahme entfernen"
+                            className="p-2 rounded-xl bg-coral/20 hover:bg-coral/20 text-ink"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* SYMBOL-AUSWAHL */}
+      {symbolPickerLineId && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4" role="dialog" aria-modal="true">
+          <div className="bg-white rounded-[2rem] max-w-lg w-full p-6 space-y-4 max-h-[85vh] overflow-y-auto shadow-2xl">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <h3 className="text-lg font-extrabold text-ink">Bild-Symbol auswählen</h3>
+              <button type="button" onClick={() => setSymbolPickerLineId(null)} aria-label="Schließen" className="p-2 rounded-xl bg-cream hover:bg-sun/25">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            {SYMBOL_CATEGORIES.map((cat) => (
+              <div key={cat.name} className="space-y-2">
+                <h4 className="text-xs font-extrabold uppercase tracking-wider text-ink/70">{cat.name}</h4>
+                <div className="grid grid-cols-5 sm:grid-cols-8 gap-2">
+                  {cat.symbols.map((sym) => (
+                    <button
+                      key={sym}
+                      type="button"
+                      onClick={() => updateLineSymbol(symbolPickerLineId, sym)}
+                      className="h-12 rounded-xl bg-cream hover:bg-sun/25 border border-ink/15 text-2xl flex items-center justify-center active:scale-90"
+                    >
+                      {sym}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* SPEICHERN */}
+      <div className="flex items-center justify-end gap-3 pt-2">
+        <button type="button" onClick={onCancel} className="px-6 py-3.5 rounded-[1.5rem] bg-cream hover:bg-cream font-bold text-ink">
+          Abbrechen
+        </button>
+        <button
+          type="submit"
+          disabled={!canSave}
+          className="px-8 py-3.5 rounded-[1.5rem] bg-mint hover:brightness-95 disabled:opacity-40 font-extrabold text-ink shadow-sm"
+        >
+          {busy ? 'Speichert…' : 'Gedicht & Tonspur speichern'}
+        </button>
+      </div>
+    </form>
+  );
+}

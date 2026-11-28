@@ -1,0 +1,17 @@
+{
+  "name": "Gedichtkarte",
+  "short_name": "Gedichtkarte",
+  "description": "Gedichte lernen mit Hören, Bildern und Lesen. Daten bleiben auf dem Gerät.",
+  "lang": "de",
+  "start_url": "/Gedichtkarte/",
+  "scope": "/Gedichtkarte/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#FFF8EC",
+  "theme_color": "#FFC83D",
+  "icons": [
+    { "src": "/Gedichtkarte/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/Gedichtkarte/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/Gedichtkarte/apple-touch-icon.png", "sizes": "180x180", "type": "image/png", "purpose": "any" }
+  ]
+}

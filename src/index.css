@@ -1,0 +1,55 @@
+@import "tailwindcss";
+
+/* Farbschema: freundlich, kräftig, guter Kontrast */
+@theme {
+  --color-sun: #ffc83d;
+  --color-sky: #4db8ff;
+  --color-coral: #ff7a8a;
+  --color-mint: #3dd6a0;
+  --color-grape: #9b7bff;
+  --color-ink: #1f2a44;
+  --color-cream: #fff8ec;
+  --font-kid: ui-rounded, "Nunito", "Segoe UI Rounded", system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+
+html,
+body,
+#root {
+  font-family: var(--font-kid);
+  background: var(--color-cream);
+  color: var(--color-ink);
+}
+
+/* Sanfte Animationen für Kinder */
+@keyframes kid-hop {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-10px); }
+}
+@keyframes kid-wiggle {
+  0%, 100% { transform: rotate(0deg); }
+  25% { transform: rotate(-4deg); }
+  75% { transform: rotate(4deg); }
+}
+@keyframes kid-glitter {
+  0% { transform: scale(0.2) rotate(0deg); opacity: 0; }
+  30% { opacity: 1; }
+  100% { transform: scale(1.1) rotate(160deg) translateY(-30px); opacity: 0; }
+}
+@keyframes kid-pop-in {
+  0% { transform: scale(0.85); opacity: 0; }
+  60% { transform: scale(1.04); opacity: 1; }
+  100% { transform: scale(1); }
+}
+
+.kid-hop { animation: kid-hop 1.6s ease-in-out infinite; }
+.kid-wiggle { animation: kid-wiggle 0.6s ease-in-out; }
+.kid-pop-in { animation: kid-pop-in 0.45s ease-out both; }
+.kid-glitter {
+  position: absolute;
+  pointer-events: none;
+  animation: kid-glitter 1.2s ease-out forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .kid-hop, .kid-wiggle, .kid-pop-in, .kid-glitter { animation: none; }
+}
