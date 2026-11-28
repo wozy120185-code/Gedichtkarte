@@ -43,6 +43,20 @@ self.addEventListener('fetch', (event) => {
   event.respondWith(
     (async () => {
       const cache = await caches.open(CACHE_VERSION);
+
+      // Seitenaufrufe zuerst aus dem Netz, damit Updates sofort ankommen; offline aus dem Cache
+      if (request.mode === 'navigate') {
+        try {
+          const fresh = await fetch(request);
+          if (fresh.ok) cache.put(inScope('index.html'), fresh.clone()).catch(() => {});
+          return fresh;
+        } catch (err) {
+          const fallback = await cache.match(inScope('index.html'));
+          if (fallback) return fallback;
+          throw err;
+        }
+      }
+
       const cached = await cache.match(request, { ignoreSearch: true });
       if (cached) return cached;
       try {

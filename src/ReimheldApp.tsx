@@ -1516,7 +1516,64 @@ function ModeListenAndRepeat({ lines, onPlayLine, onComplete }) {
   const [currentIndex, setCurrentIndex] = useState(0);
   const [phase, setPhase] = useState('listening');
   const [isPlaying, setIsPlaying] = useState(false);
+  // Aufnahme des Kindes: nur für die aktuelle Zeile im Speicher, nie dauerhaft gespeichert
+  const [childUrl, setChildUrl] = useState(null);
+  const [micMessage, setMicMessage] = useState(null);
+  const childUrlRef = useRef(null);
+  const childAudioRef = useRef(null);
+  const recorder = useRecorder();
   const currentLine = lines[currentIndex];
+
+  const dropChildRecording = useCallback(() => {
+    if (childUrlRef.current) URL.revokeObjectURL(childUrlRef.current);
+    childUrlRef.current = null;
+    setChildUrl(null);
+  }, []);
+
+  const stopChildRecording = useCallback(async () => {
+    const res = await recorder.stop();
+    if (!res) {
+      setMicMessage('Die Aufnahme war zu kurz.');
+      return;
+    }
+    dropChildRecording();
+    const url = URL.createObjectURL(res.blob);
+    childUrlRef.current = url;
+    setChildUrl(url);
+  }, [recorder.stop, dropChildRecording]);
+
+  const startChildRecording = async () => {
+    setMicMessage(null);
+    player.stop();
+    dropChildRecording();
+    const err = await recorder.start(currentLine.id);
+    // Ausführliche Gründe des Hooks passen nur zum Vorlesen; hier eine kurze Meldung
+    if (err) setMicMessage('Das Mikrofon ist gerade nicht verfügbar.');
+  };
+
+  const handleMicTap = () => {
+    if (recorder.isRecording) stopChildRecording();
+    else startChildRecording();
+  };
+
+  const playChildRecording = () => {
+    if (!childUrlRef.current) return;
+    player.stop();
+    childAudioRef.current?.pause();
+    const audio = new Audio(childUrlRef.current);
+    childAudioRef.current = audio;
+    audio.play().catch(() => setMicMessage('Die Aufnahme kann hier nicht abgespielt werden.'));
+  };
+
+  // Beim Verlassen der Übung: Aufnahme und Wiedergabe aufräumen
+  useEffect(
+    () => () => {
+      if (childUrlRef.current) URL.revokeObjectURL(childUrlRef.current);
+      childUrlRef.current = null;
+      childAudioRef.current?.pause();
+    },
+    []
+  );
 
   // Ablauf per Sprache: „Hör gut zu!“ → Zeile → „Jetzt bist du dran!“
   const playCurrentLine = useCallback(() => {
@@ -1544,8 +1601,18 @@ function ModeListenAndRepeat({ lines, onPlayLine, onComplete }) {
     playCurrentLine();
   }, [playCurrentLine]);
 
-  const handleNext = () => {
+  // Laufende Aufnahme verwerfen und die Aufnahme dieser Zeile löschen
+  const discardChild = async () => {
+    if (recorder.isRecording) await recorder.stop();
+    childAudioRef.current?.pause();
+    dropChildRecording();
+    setMicMessage(null);
+  };
+
+  // „Fertig“ und „Weiter“ funktionieren auch ohne Aufnahme
+  const handleNext = async () => {
     player.stop();
+    await discardChild();
     if (currentIndex + 1 < lines.length) setCurrentIndex((i) => i + 1);
     else onComplete(3);
   };
@@ -1577,23 +1644,76 @@ function ModeListenAndRepeat({ lines, onPlayLine, onComplete }) {
 
       <p className="text-3xl sm:text-4xl font-extrabold text-ink max-w-lg mx-auto leading-snug">„{currentLine.text}“</p>
 
-      <div className="min-h-[84px] flex items-center justify-center" aria-live="polite">
+      <div className="min-h-[84px] flex flex-col items-center justify-center gap-4" aria-live="polite">
         {phase === 'listening' ? (
           <div className="inline-flex items-center gap-3 bg-sky text-white px-8 py-4 rounded-full font-extrabold text-xl animate-pulse">
             <Headphones className="w-7 h-7" />
             <span>Hör gut zu!</span>
           </div>
         ) : (
-          <div className="inline-flex items-center gap-3 bg-mint text-ink px-8 py-4 rounded-full font-extrabold text-xl kid-pop-in">
-            <Mic className="w-7 h-7 kid-hop" />
-            <span>Jetzt du!</span>
-          </div>
+          <>
+            <div className="inline-flex items-center gap-3 bg-mint text-ink px-8 py-4 rounded-full font-extrabold text-xl kid-pop-in">
+              <Mic className="w-7 h-7 kid-hop" />
+              <span>Jetzt du!</span>
+            </div>
+
+            {micMessage && (
+              <div role="alert" className="inline-flex items-center gap-2 bg-sun/30 text-ink px-5 py-3 rounded-2xl font-bold text-base">
+                <AlertTriangle className="w-6 h-6 shrink-0" />
+                <span>{micMessage} Du kannst trotzdem weitermachen.</span>
+              </div>
+            )}
+
+            {!childUrl ? (
+              recorder.isRecording ? (
+                <button
+                  type="button"
+                  onClick={handleMicTap}
+                  aria-label="Aufnahme beenden"
+                  className="w-32 h-32 rounded-full bg-coral text-white flex items-center justify-center shadow-lg animate-pulse"
+                >
+                  <Square className="w-12 h-12 fill-white" />
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={handleMicTap}
+                  aria-label="Aufnahme starten"
+                  className="w-32 h-32 rounded-full bg-coral text-white flex items-center justify-center shadow-lg hover:scale-105 active:scale-95 transition-transform"
+                >
+                  <Mic className="w-14 h-14" />
+                </button>
+              )
+            ) : (
+              <div className="flex flex-wrap items-center justify-center gap-3">
+                <button
+                  type="button"
+                  onClick={playChildRecording}
+                  className="inline-flex items-center gap-2 bg-sky text-white font-extrabold text-lg px-6 py-4 rounded-full active:scale-95 transition-all"
+                >
+                  <Play className="w-6 h-6 fill-white" />
+                  <span>Hör dir an, wie du klingst</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={startChildRecording}
+                  className="inline-flex items-center gap-2 bg-cream text-ink font-extrabold text-lg px-6 py-4 rounded-full border-2 border-ink/10 active:scale-95 transition-all"
+                >
+                  <RefreshCw className="w-6 h-6" />
+                  <span>Nochmal</span>
+                </button>
+              </div>
+            )}
+          </>
         )}
       </div>
 
       <div className="flex flex-col sm:flex-row items-center justify-center gap-4 pt-2">
         <button
-          onClick={playCurrentLine}
+          onClick={async () => {
+            await discardChild();
+            playCurrentLine();
+          }}
           aria-label="Nochmal hören"
           className="w-full sm:w-auto flex items-center justify-center gap-3 bg-cream hover:bg-sun/30 text-ink font-extrabold text-xl px-7 py-5 rounded-full border-2 border-ink/10 active:scale-95 transition-all"
         >

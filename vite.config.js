@@ -34,6 +34,8 @@ function offlineServiceWorker() {
         hash.update(f);
         hash.update(fs.readFileSync(path.join(dist, f)));
       }
+      // Auch die Logik des Service Workers (vor dem Einsetzen der Platzhalter) gehört zur Version
+      hash.update(fs.readFileSync(swPath));
       const version = `gedichtkarte-${hash.digest('hex').slice(0, 12)}`;
       const precache = ['', ...files];
       const source = fs
