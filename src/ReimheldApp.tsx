@@ -2636,6 +2636,162 @@ function VoiceStatusNotice() {
   );
 }
 
+// Mikrofon einrichten: Die Eltern lösen die Erlaubnis-Abfrage einmal selbst aus und prüfen,
+// ob Ton ankommt. Dauerhaft erlauben lässt es sich nur in Safari bzw. iOS (Anleitung unten).
+const PERMISSION_TEXT = {
+  granted: '✅ Erlaubt',
+  denied: '⛔ Blockiert – bitte in Safari erlauben',
+  prompt: '❔ Safari fragt jedes Mal nach'
+};
+
+function MicSetupCard() {
+  const [state, setState] = useState('idle'); // idle | testing | ok | quiet | error
+  const [message, setMessage] = useState(null);
+  const [level, setLevel] = useState(0);
+  const [permission, setPermission] = useState(null);
+  const cleanupRef = useRef(null);
+
+  useEffect(() => {
+    let status = null;
+    navigator.permissions
+      ?.query?.({ name: 'microphone' })
+      .then((s) => {
+        status = s;
+        setPermission(s.state);
+        s.onchange = () => setPermission(s.state);
+      })
+      .catch(() => {});
+    return () => {
+      if (status) status.onchange = null;
+      cleanupRef.current?.();
+    };
+  }, []);
+
+  const runTest = async () => {
+    cleanupRef.current?.();
+    setState('testing');
+    setMessage(null);
+    setLevel(0);
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setState('error');
+      setMessage('Dieser Browser kann nicht aufnehmen (oder die Seite läuft ohne HTTPS).');
+      return;
+    }
+    // AudioContext noch in der Tipp-Geste anlegen, sonst bleibt er auf dem iPad stumm
+    const AC = window.AudioContext || window.webkitAudioContext;
+    const ctx = AC ? new AC() : null;
+    ctx?.resume?.().catch?.(() => {});
+
+    let stream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false }
+      });
+    } catch (err) {
+      ctx?.close?.().catch?.(() => {});
+      setState('error');
+      setMessage(
+        err?.name === 'NotAllowedError'
+          ? 'Das Mikrofon ist blockiert. Bitte in Safari erlauben (Anleitung oben) und erneut testen.'
+          : `Das Mikrofon ist nicht verfügbar (${err?.name || 'Fehler'}).`
+      );
+      return;
+    }
+
+    let raf = 0;
+    let maxLevel = 0;
+    const stopAll = () => {
+      cancelAnimationFrame(raf);
+      stream.getTracks().forEach((t) => t.stop());
+      ctx?.close?.().catch?.(() => {});
+      if (cleanupRef.current === stopAll) cleanupRef.current = null;
+    };
+    cleanupRef.current = stopAll;
+
+    if (ctx) {
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 1024;
+      ctx.createMediaStreamSource(stream).connect(analyser);
+      const buf = new Uint8Array(analyser.fftSize);
+      const tick = () => {
+        analyser.getByteTimeDomainData(buf);
+        let peak = 0;
+        for (const v of buf) peak = Math.max(peak, Math.abs(v - 128));
+        const l = peak / 128;
+        maxLevel = Math.max(maxLevel, l);
+        setLevel(l);
+        raf = requestAnimationFrame(tick);
+      };
+      tick();
+    }
+
+    await new Promise((resolve) => setTimeout(resolve, 4000));
+    if (cleanupRef.current !== stopAll) return; // Test wurde abgebrochen
+    stopAll();
+    setLevel(0);
+    if (!ctx || maxLevel > 0.05) {
+      setState('ok');
+      setMessage('Das Mikrofon ist erlaubt und funktioniert.');
+    } else {
+      setState('quiet');
+      setMessage('Das Mikrofon ist erlaubt, aber es kam kaum Ton an. Bitte lauter sprechen oder näher ans iPad gehen.');
+    }
+  };
+
+  return (
+    <div className="bg-white rounded-[2rem] p-5 space-y-3 shadow-sm">
+      <div>
+        <h2 className="font-extrabold text-ink">Mikrofon einrichten</h2>
+        <p className="text-sm text-ink/70 mt-0.5">
+          Damit das Kind beim Nachsprechen nicht selbst nach der Erlaubnis gefragt wird, das Mikrofon hier einmal testen und in Safari dauerhaft
+          erlauben.
+        </p>
+      </div>
+
+      <ol className="text-sm text-ink space-y-1 list-decimal pl-5">
+        <li>
+          Nur für diese App: In Safari links in der Adressleiste auf <strong>„aA“</strong> tippen → <strong>Website-Einstellungen</strong> →{' '}
+          <strong>Mikrofon</strong> → <strong>Erlauben</strong>.
+        </li>
+        <li>
+          Oder für alle Websites: <strong>Einstellungen</strong> → <strong>Apps</strong> → <strong>Safari</strong> → <strong>Mikrofon</strong> →{' '}
+          <strong>Erlauben</strong> (bei älteren iOS-Versionen: Einstellungen → Safari → Mikrofon).
+        </li>
+      </ol>
+      <p className="text-xs text-ink/60">
+        Als Symbol auf dem Home-Bildschirm kann iOS je nach Version trotzdem gelegentlich nachfragen.
+      </p>
+
+      {permission && PERMISSION_TEXT[permission] && (
+        <p className="text-sm font-bold text-ink">Status in diesem Browser: {PERMISSION_TEXT[permission]}</p>
+      )}
+
+      <div className="flex flex-wrap items-center gap-3">
+        <button
+          type="button"
+          onClick={runTest}
+          disabled={state === 'testing'}
+          className="inline-flex items-center gap-2 bg-sky text-ink font-extrabold px-5 py-3 rounded-full shadow-sm active:scale-95 transition-all disabled:opacity-60"
+        >
+          <Mic className="w-5 h-5" />
+          <span>{state === 'testing' ? 'Bitte etwas sagen …' : 'Mikrofon testen'}</span>
+        </button>
+        {state === 'testing' && (
+          <div className="flex-1 min-w-[120px] h-3 bg-cream rounded-full overflow-hidden border border-ink/10" aria-label="Lautstärke">
+            <div className="h-full bg-mint transition-all duration-75" style={{ width: `${Math.min(100, Math.round(level * 200))}%` }} />
+          </div>
+        )}
+      </div>
+
+      {message && (
+        <p role={state === 'ok' ? 'status' : 'alert'} className={`text-sm font-bold rounded-2xl px-4 py-3 ${state === 'ok' ? 'bg-mint/25 text-ink' : 'bg-sun/30 text-ink'}`}>
+          {message}
+        </p>
+      )}
+    </div>
+  );
+}
+
 function ParentDashboard({
   poems,
   guidedOrderOnly,
@@ -2726,6 +2882,8 @@ function ParentDashboard({
           })}
         </div>
       </div>
+
+      <MicSetupCard />
 
       <div className="bg-white rounded-[2rem] p-5 space-y-3 shadow-sm">
         <div>
