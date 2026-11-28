@@ -215,6 +215,12 @@ function splitLastWord(text) {
   };
 }
 
+// Spätester Zeitpunkt, zu dem beim Nachsprechen der Aufnahme-Knopf erscheint (falls kein Endsignal kommt)
+function speakingFallbackMs(line) {
+  const length = line?.text?.length || 0;
+  return Math.min(20000, Math.max(8000, 2500 + length * 150));
+}
+
 function calcStars(mistakes, total) {
   if (mistakes === 0) return 3;
   if (mistakes <= Math.max(1, Math.ceil(total / 3))) return 2;
@@ -767,8 +773,15 @@ function useRecorder() {
     recorder.ondataavailable = (e) => {
       if (e.data && e.data.size > 0) rec.chunks.push(e.data);
     };
+    // Erst nach erfolgreichem Start als laufend markieren. Sonst blockiert ein gescheiterter Start
+    // jede weitere Aufnahme mit „Es läuft bereits eine Aufnahme“.
+    try {
+      recorder.start(200);
+    } catch (err) {
+      stream.getTracks().forEach((t) => t.stop());
+      return `Die Aufnahme konnte nicht gestartet werden (${err?.name || 'Fehler'}).`;
+    }
     ref.current = rec;
-    recorder.start(200);
     setSeconds(0);
     setTarget(newTarget);
     rec.timer = setInterval(
@@ -1561,12 +1574,15 @@ function ModeListenAndRepeat({ lines, onPlayLine, onComplete, speechOn }) {
 
   // Aufnahme beenden und das Nachsprechen auswerten (Spracherkennung, falls eingeschaltet)
   const stopAndCheck = async () => {
+    // Zähler merken: Tippt das Kind währenddessen etwas anderes, wird dieses Ergebnis verworfen
+    const token = lineToken.current;
     setCheck('checking');
     const [rec, spoken] = await Promise.all([
       recorder.stop(),
       speechRef.current ? speechRef.current.stop() : Promise.resolve(null)
     ]);
     speechRef.current = null;
+    if (lineToken.current !== token) return;
     if (!rec) {
       setCheck('idle');
       setMicMessage('Die Aufnahme war zu kurz. Versuch es noch einmal.');
@@ -1588,7 +1604,10 @@ function ModeListenAndRepeat({ lines, onPlayLine, onComplete, speechOn }) {
       setCheck('ok');
       setMicMessage(null);
       player.playText('Super, das hast du toll gesagt!');
-      later(() => handleNextRef.current && handleNextRef.current(), 2200);
+      // Nur weiterschalten, wenn das Kind inzwischen nichts anderes getippt hat
+      later(() => {
+        if (lineToken.current === token && handleNextRef.current) handleNextRef.current();
+      }, 2200);
       return;
     }
     failsRef.current += 1;
@@ -1596,7 +1615,15 @@ function ModeListenAndRepeat({ lines, onPlayLine, onComplete, speechOn }) {
     setLineFails(fails);
     if (fails < 3) {
       setCheck('retry');
-      player.playText('Fast! Hör noch einmal zu.', { onEnd: () => later(() => replayLine(), 300) });
+      player.playText('Fast! Hör noch einmal zu.', {
+        // Nicht erneut vorspielen, wenn die Ansage unterbrochen wurde (z. B. durch „Nochmal“)
+        onEnd: (interrupted) => {
+          if (interrupted || lineToken.current !== token) return;
+          later(() => {
+            if (lineToken.current === token) replayLine();
+          }, 300);
+        }
+      });
     } else {
       setCheck('gaveUp');
       player.playText('Du hast es gleich! Du schaffst das.');
@@ -1607,8 +1634,11 @@ function ModeListenAndRepeat({ lines, onPlayLine, onComplete, speechOn }) {
     // Doppeltipps während der Mikrofon-Freigabe ignorieren (sonst laufen zwei Aufnahmen)
     if (startingRef.current || recorder.isRecording) return;
     startingRef.current = true;
+    // Neue Aktion: alle noch ausstehenden Schritte (Wiederholung, Weiterschalten) ungültig machen
+    lineToken.current += 1;
     setMicMessage(null);
     player.stop();
+    childAudioRef.current?.pause();
     dropChildRecording();
     // Spracherkennung zuerst starten, solange die Tipp-Geste noch gilt (iOS)
     let speechErr = null;
@@ -1669,8 +1699,9 @@ function ModeListenAndRepeat({ lines, onPlayLine, onComplete, speechOn }) {
     setPhase('listening');
     setIsPlaying(true);
     setCheck('idle');
-    // Die Mikrofon-Phase hängt nicht allein an Audio- oder Sprach-Endsignalen (auf iPad unzuverlässig)
-    later(toSpeaking, 7000);
+    // Die Mikrofon-Phase hängt nicht allein an Audio- oder Sprach-Endsignalen (auf iPad unzuverlässig).
+    // Wartezeit nach Zeilenlänge, damit der Knopf nicht mitten in eine lange Zeile kommt.
+    later(toSpeaking, speakingFallbackMs(currentLine));
     player.playText('Hör gut zu!', {
       onEnd: (interrupted) => {
         if (interrupted) {
@@ -1699,7 +1730,7 @@ function ModeListenAndRepeat({ lines, onPlayLine, onComplete, speechOn }) {
     setPhase('listening');
     setCheck('idle');
     setIsPlaying(true);
-    later(toSpeaking, 7000);
+    later(toSpeaking, speakingFallbackMs(currentLine));
     onPlayLine(currentLine, {
       onEnd: (interrupted) => {
         setIsPlaying(false);
@@ -1715,6 +1746,7 @@ function ModeListenAndRepeat({ lines, onPlayLine, onComplete, speechOn }) {
 
   // Laufende Aufnahme verwerfen und die Aufnahme dieser Zeile löschen
   const discardChild = async () => {
+    lineToken.current += 1;
     speechRef.current?.abort();
     speechRef.current = null;
     if (recorder.isRecording) await recorder.stop();
