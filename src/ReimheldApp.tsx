@@ -730,6 +730,9 @@ function useVoiceStatus() {
   return status;
 }
 
+// Anlaufzeit des Mikrofons, bevor die Aufnahme beginnt (siehe useRecorder)
+const MIC_WARMUP_MS = 400;
+
 function pickMimeType() {
   if (typeof window.MediaRecorder === 'undefined' || !window.MediaRecorder.isTypeSupported) return '';
   const candidates = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg;codecs=opus'];
@@ -740,6 +743,13 @@ function useRecorder() {
   const [target, setTarget] = useState(null); // 'full' | Zeilen-ID | null
   const [seconds, setSeconds] = useState(0);
   const ref = useRef(null);
+  const aliveRef = useRef(true);
+  useEffect(() => {
+    aliveRef.current = true;
+    return () => {
+      aliveRef.current = false;
+    };
+  }, []);
 
   const start = useCallback(async (newTarget) => {
     if (ref.current) return 'Es läuft bereits eine Aufnahme.';
@@ -748,12 +758,23 @@ function useRecorder() {
     }
     let stream;
     try {
+      // Ohne Sprachverarbeitung: Echo-/Rauschunterdrückung und automatische Lautstärkeregelung
+      // starten auf dem iPad leise und regeln erst nach den ersten Silben hoch. Während der
+      // Aufnahme läuft keine Wiedergabe, daher ist keine Echo-Unterdrückung nötig.
       stream = await navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: true, noiseSuppression: true }
+        audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false }
       });
     } catch (err) {
       // Fehlername zeigen, damit sich die Ursache auf dem Gerät eingrenzen lässt (z. B. NotAllowedError)
       return `Das Mikrofon ist nicht verfügbar (${err?.name || 'Fehler'}). Du kannst trotzdem weitermachen.`;
+    }
+    // Kurze Anlaufzeit: Nach dem Umschalten von Wiedergabe auf Aufnahme braucht das Mikrofon
+    // einen Moment, sonst fehlt der Anfang. Der Stopp-Knopf erscheint erst danach (= „jetzt sprechen“).
+    await new Promise((resolve) => setTimeout(resolve, MIC_WARMUP_MS));
+    if (!aliveRef.current) {
+      // Übung wurde während der Anlaufzeit verlassen: Mikrofon wieder freigeben
+      stream.getTracks().forEach((t) => t.stop());
+      return 'Die Aufnahme wurde abgebrochen.';
     }
     if (ref.current) {
       stream.getTracks().forEach((t) => t.stop());
